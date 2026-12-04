@@ -1,27 +1,42 @@
-/**
- * 增量 SSE 分帧解析器（移植自 client/src/taskEvents.js 的 consumeStream 内部逻辑）。
- * push() 接收一块解码后的文本，返回其中完整帧解析出的事件数组；
- * 未完结的尾帧留在内部缓冲，等下一次 push 拼接。
- */
+/** Incremental SSE parser shared by the web client and extension. */
 export function createSseFrameParser() {
-  let buffer = ''
-  return {
-    push(chunkText) {
-      buffer += chunkText
-      const frames = buffer.split(/\r?\n\r?\n/)
-      buffer = frames.pop() || ''
-      const events = []
-      for (const frame of frames) {
-        const data = frame
-          .split(/\r?\n/)
-          .filter((line) => line.startsWith('data:'))
-          .map((line) => line.slice(5).trimStart())
-          .join('\n')
-        if (!data) continue
-        events.push(JSON.parse(data))
+  let line = ''
+  let afterCR = false
+  const data = []
+
+  function* events(text) {
+    if (!text.length) return
+    let start = 0
+    if (afterCR && text[0] === '\n') start = 1
+    afterCR = false
+
+    const lineBreaks = /[\r\n]/g
+    lineBreaks.lastIndex = start
+    for (let match = lineBreaks.exec(text); match; match = lineBreaks.exec(text)) {
+      line += text.slice(start, match.index)
+      start = match.index + 1
+      if (match[0] === '\r') {
+        if (text[start] === '\n') start += 1
+        else afterCR = start === text.length
       }
-      return events
-    },
+      lineBreaks.lastIndex = start
+      const field = line
+      line = ''
+      if (field.startsWith('data:')) {
+        const value = field.slice(5)
+        data.push(value.startsWith(' ') ? value.slice(1) : value)
+      } else if (!field && data.length) {
+        const payload = data.join('\n')
+        data.length = 0
+        if (payload.trim()) yield JSON.parse(payload)
+      }
+    }
+    line += text.slice(start)
+  }
+
+  return {
+    events,
+    push: (text) => [...events(text)],
   }
 }
 
@@ -44,8 +59,8 @@ export async function consumeTaskStream(body, onEvent, signal) {
     while (!signal.aborted) {
       const { value, done } = await reader.read()
       if (signal.aborted) return false
-      const text = decoder.decode(value || new Uint8Array(), { stream: !done })
-      for (const event of parser.push(text)) {
+      const text = decoder.decode(value, { stream: !done })
+      for (const event of parser.events(text)) {
         if (signal.aborted) return false
         await onEvent(event)
         if (isTerminalTaskEvent(event)) return true

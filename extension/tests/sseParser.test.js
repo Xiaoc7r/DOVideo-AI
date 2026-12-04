@@ -127,3 +127,22 @@ test('终态判定只认 COMPLETED 与 FAILED', () => {
   assert.equal(isTerminalTaskEvent({ state: 'QUEUED' }), false)
   assert.equal(isTerminalTaskEvent(null), false)
 })
+
+test('mixed CR, LF, split CRLF and multiline JSON parse consistently', () => {
+  const parser = createSseFrameParser()
+  assert.deepEqual(parser.push('data: {"state":\r'), [])
+  assert.deepEqual(parser.push('\ndata: "COMPLETED"}\r\r'), [{ state: 'COMPLETED' }])
+  assert.deepEqual(parser.push('\n: heartbeat\n\n'), [])
+})
+
+test('a terminal event is delivered before a malformed frame in the same transport chunk', async () => {
+  const received = []
+  const body = toStream('data: {"state":"COMPLETED"}\n\ndata: invalid\n\n')
+  const terminal = await consumeTaskStream(
+    body,
+    (event) => received.push(event),
+    new AbortController().signal,
+  )
+  assert.equal(terminal, true)
+  assert.deepEqual(received, [{ state: 'COMPLETED' }])
+})

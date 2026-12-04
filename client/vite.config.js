@@ -1,4 +1,5 @@
-import { defineConfig, loadEnv } from 'vite'
+import { fileURLToPath } from 'node:url'
+import { defineConfig, loadEnv, searchForWorkspaceRoot } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
 export default defineConfig(({ mode }) => {
@@ -8,6 +9,12 @@ export default defineConfig(({ mode }) => {
     envDir: '..',
     plugins: [vue()],
     server: {
+      fs: {
+        allow: [
+          searchForWorkspaceRoot(fileURLToPath(new URL('.', import.meta.url))),
+          fileURLToPath(new URL('../extension/lib/sseParser.js', import.meta.url)),
+        ],
+      },
       proxy: Object.fromEntries(
         ['/user', '/media', '/analysis', '/admin', '/health'].map((path) => [
           path,

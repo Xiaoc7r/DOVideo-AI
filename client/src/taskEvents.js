@@ -1,4 +1,5 @@
 import { apiRequest, captureAuthSession } from './api.js'
+import { consumeTaskStream } from '../../extension/lib/sseParser.js'
 import { isTerminalStatus } from './taskEventsPolicy.js'
 
 /**
@@ -40,8 +41,8 @@ export function createTaskStreams({ onActiveChange = () => {} } = {}) {
   }
 
   const start = (id, type, scope, path, onEvent, onError) => {
-    stop(id, type, scope)
     const key = keyOf(id, type, scope)
+    streams.get(key)?.controller.abort()
     const controller = new AbortController()
     const isCurrentSession = captureAuthSession()
     streams.set(key, { controller, id, type, scope })
@@ -75,7 +76,7 @@ export function createTaskStreams({ onActiveChange = () => {} } = {}) {
               (await response.text()) || `事件流连接失败（HTTP ${response.status}）`,
             )
             error.status = response.status
-            if (!isActive()) return
+            if (!isActive()) break
             // 目标不存在、无权访问、参数非法这类错误不会自愈，继续重连只是空转，
             // 还会让界面永远停在“重连中”。直接释放连接并告知调用方这是终态。
             if (isTerminalStatus(response.status)) {
@@ -85,8 +86,12 @@ export function createTaskStreams({ onActiveChange = () => {} } = {}) {
             }
             throw error
           }
+          if (!response.headers.get('content-type')?.match(/^text\/event-stream(?:\s*;|$)/i)) {
+            await response.body?.cancel().catch(() => {})
+            throw new Error('服务端未返回事件流，请检查后端地址')
+          }
           if (!response.body) throw new Error('服务端未返回事件流')
-          const terminal = await consumeStream(
+          const terminal = await consumeTaskStream(
             response.body,
             async (event) => {
               if (!isActive()) return
@@ -99,6 +104,7 @@ export function createTaskStreams({ onActiveChange = () => {} } = {}) {
             release()
             return
           }
+          if (isActive()) throw new Error('事件流已断开，正在重新连接')
         } catch (error) {
           if (!isActive()) {
             release()
@@ -106,6 +112,7 @@ export function createTaskStreams({ onActiveChange = () => {} } = {}) {
           }
           onError?.(error, reconnectAttempt + 1)
         }
+        if (!isActive()) break
         const delay = Math.min(15_000, 1_000 * 2 ** reconnectAttempt++)
         await waitForRetry(delay, controller.signal)
       }
@@ -145,41 +152,4 @@ function waitForRetry(delay, signal) {
       resolve()
     }
   })
-}
-
-async function consumeStream(body, onEvent, signal) {
-  const reader = body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  const cancel = () => {
-    reader.cancel().catch(() => {})
-  }
-  signal.addEventListener('abort', cancel, { once: true })
-  try {
-    while (!signal.aborted) {
-      const { value, done } = await reader.read()
-      if (signal.aborted) return false
-      buffer += decoder.decode(value || new Uint8Array(), { stream: !done })
-      const frames = buffer.split(/\r?\n\r?\n/)
-      buffer = frames.pop() || ''
-      for (const frame of frames) {
-        if (signal.aborted) return false
-        const data = frame
-          .split(/\r?\n/)
-          .filter((line) => line.startsWith('data:'))
-          .map((line) => line.slice(5).trimStart())
-          .join('\n')
-        if (!data) continue
-        const event = JSON.parse(data)
-        await onEvent(event)
-        if (event.state === 'COMPLETED' || event.state === 'FAILED') return true
-      }
-      if (done) return false
-    }
-    return false
-  } finally {
-    signal.removeEventListener('abort', cancel)
-    await reader.cancel().catch(() => {})
-    reader.releaseLock()
-  }
 }
