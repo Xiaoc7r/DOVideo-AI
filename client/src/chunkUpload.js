@@ -184,7 +184,7 @@ export async function uploadVideoInChunks(file, onProgress = () => {}, signal, u
         emit('uploading')
       } catch (error) {
         retrying.delete(index)
-        fatalError = error
+        fatalError ??= error
       }
     }
   }
@@ -249,6 +249,7 @@ async function resolveUploadSession(file, totalChunks, signal, userId) {
       }
       const uploadedChunks = new Set(
         (Array.isArray(indexes) ? indexes : [])
+          .filter((index) => typeof index === 'number' || /^\d+$/.test(String(index)))
           .map(Number)
           .filter((index) => Number.isInteger(index) && index >= 0 && index < totalChunks),
       )
@@ -286,7 +287,7 @@ async function initializeUpload(filename, totalChunks, signal) {
     signal,
   })
   const body = (await response.text()).trim()
-  if (!response.ok) throw new Error(body || '上传初始化失败，请稍后重试')
+  if (!response.ok || !body) throw new Error(body || '上传初始化失败，请稍后重试')
   return body
 }
 
@@ -361,8 +362,11 @@ function createSpeedMeter() {
       while (samples.length > 2 && at - samples[0].at > SPEED_WINDOW_MS) samples.shift()
     },
     speed(currentBytes) {
-      const first = samples[0]
-      const elapsed = performance.now() - first.at
+      const now = performance.now()
+      if (now - samples.at(-1).at > SPEED_WINDOW_MS) return null
+      const first = samples.find((sample) => now - sample.at <= SPEED_WINDOW_MS)
+      if (!first) return null
+      const elapsed = now - first.at
       if (elapsed < SPEED_MIN_SAMPLE_MS) return null
       const bytes = currentBytes - first.bytes
       if (bytes <= 0) return null

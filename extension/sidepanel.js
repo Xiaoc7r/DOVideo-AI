@@ -302,6 +302,10 @@ function startStream(mediaId, goal, mode) {
           }
           throw error
         }
+        if (!response.headers.get('content-type')?.match(/^text\/event-stream(?:\s*;|$)/i)) {
+          await response.body?.cancel().catch(() => {})
+          throw new Error('服务端未返回事件流，请检查后端地址')
+        }
         if (!response.body) throw new Error('服务端未返回事件流')
         const terminal = await consumeTaskStream(
           response.body,
@@ -316,7 +320,8 @@ function startStream(mediaId, goal, mode) {
       } catch (error) {
         if (!isActive() || error?.name === 'AbortError') return
       }
-      const delay = Math.min(15000, 1000 * 2 ** attempt++)
+      if (!isActive() || ++attempt >= MAX_RECONNECT) break
+      const delay = Math.min(15000, 1000 * 2 ** (attempt - 1))
       els.statusMessage.textContent = `连接中断，${Math.round(delay / 1000)} 秒后重连（第 ${attempt} 次）…`
       await sleep(delay, controller.signal)
     }
