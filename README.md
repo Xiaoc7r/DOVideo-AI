@@ -1,63 +1,91 @@
-<div align="center">
-  <h2>DoVideoAI</h2>
-  
-  <p>
-    <a href="https://github.com/Xiaoc7r/DOVideo-AI/stargazers"><img src="https://img.shields.io/github/stars/Xiaoc7r/DOVideo-AI?style=flat-square" alt="GitHub Stars"></a>
-    <img src="https://img.shields.io/badge/Java-21-E76F00?style=flat-square" alt="Java 21">
-    <img src="https://img.shields.io/badge/Spring%20Boot-3.5.9-6DB33F?style=flat-square" alt="Spring Boot 3.5.9">
-    <img src="https://img.shields.io/badge/Vue-3-42B883?style=flat-square" alt="Vue 3">
-    <img src="https://img.shields.io/badge/MySQL-8-4479A1?style=flat-square" alt="MySQL 8">
-    <img src="https://img.shields.io/badge/Redis-7-DC382D?style=flat-square" alt="Redis 7">
-    <img src="https://img.shields.io/badge/RocketMQ-5.3.4-D77310?style=flat-square" alt="RocketMQ 5.3.4">
-    <img src="https://img.shields.io/badge/LangChain4j-Agent-20232A?style=flat-square" alt="LangChain4j">
-    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License"></a>
-  </p>
-</div>
+<h1 align="center">DOVideo-AI</h1>
 
-<div align="center">
+<p align="center">
+  <strong>面向长视频内容理解的 Video Agent</strong><br>
+  上传视频，提出分析目标，获得带时间戳证据的结构化结论，并围绕同一视频继续追问。
+</p>
 
-面向长视频内容理解的 <strong>Video Agent</strong>。
+<p align="center">
+  <a href="https://github.com/Xiaoc7r/DOVideo-AI/stargazers"><img src="https://img.shields.io/github/stars/Xiaoc7r/DOVideo-AI?style=flat-square" alt="GitHub Stars"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/Java-21-E76F00?style=flat-square" alt="Java 21">
+  <img src="https://img.shields.io/badge/Spring%20Boot-3.5.9-6DB33F?style=flat-square" alt="Spring Boot 3.5.9">
+  <img src="https://img.shields.io/badge/Vue-3-42B883?style=flat-square" alt="Vue 3">
+  <img src="https://img.shields.io/badge/LangChain4j-Agent-20232A?style=flat-square" alt="LangChain4j">
+</p>
 
-致力于将长视频转化为可检索、可追溯、可继续追问的结构化知识。
+<p align="center">
+  <a href="#项目预览">项目预览</a> ·
+  <a href="#核心功能">核心功能</a> ·
+  <a href="#系统流程">系统流程</a> ·
+  <a href="#本地运行">本地运行</a> ·
+  <a href="./docs/infistar.md">Infistar 接入</a> ·
+  <a href="#赞助">赞助</a>
+</p>
 
-<div align="center">
-
-[![Star History Chart](https://star-history.dera.page/svg?repos=Xiaoc7r/DOVideo-AI&type=Date)](https://star-history.dera.page/#Xiaoc7r/DOVideo-AI&Date)
-
-</div>
-
-
-</div>
+---
 
 ## 赞助
 
-[![DOVideo-AI × Infistar 无限星河AI](docs/images/infistar-dovideo-ai.png)](https://www.infistar.cc/register?aff=NQ47XGQE&ref_source=link)
+<p align="center">
+  <a href="https://www.infistar.cc/register?aff=NQ47XGQE&amp;ref_source=link">
+    <img src="docs/images/infistar-dovideo-ai.png" width="100%" alt="DOVideo-AI × Infistar 无限星河AI">
+  </a>
+</p>
 
-**DOVideo-AI × Infistar 无限星河AI**。Infistar 为本项目提供 API 测试额度和推广合作。部署者可将 Infistar 作为推理和 Embedding 的可选服务商，见[接入配置](docs/infistar.md)。通过[项目专属链接](https://www.infistar.cc/register?aff=NQ47XGQE&ref_source=link)注册可领取平台提供的 ¥5 体验额度，活动细则以平台页面为准。该链接可能为项目带来推广分成。
+**DOVideo-AI × Infistar 无限星河AI｜Claude、GPT、Gemini、Grok、DeepSeek 等全家桶，一个 Key，官方价的零头**
+
+> 以下文案由赞助方 Infistar 提供。通过专属链接注册可能为项目带来推广分成。
+
+- 💥 **低至官方 0.1 折，省 99%**：同样的模型，只花官方价的零头
+- ✅ **官方渠道，100% 官方纯血模型**：不降智、不掺水，每个模型都能验真
+- ⚡ **上千线路安全冗余自动切换**：一条线出问题马上换下一条，不再总是报错
+- 🧩 **200+ 个模型、16 个品牌**：文本、图片、视频一个 Key 全搞定
+- 🏆 **100+ 顶级开源项目都在推荐**，最高 10 万+ star
+- 🎯 **长视频语音识别、关键帧提取与多模态检索推理**，一个 Key 稳定调用主流模型与 Embedding
+- 🎁 **DOVideo-AI用户专属**：通过[专属链接](https://www.infistar.cc/register?aff=NQ47XGQE&ref_source=link)注册直接送 ¥5
+
+项目内可选的 Infistar Profile 用于推理和 Embedding，语音转写使用原有配置。详见 [Infistar 模型接入](docs/infistar.md)。
+
+---
 
 ## 项目预览
 
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/8bfeed0e-28df-4527-86bf-e549f5516dcc" width="100%" alt="DOVideo-AI 工作台中的 Agent 分析结果">
+</p>
+
+视频工作台集中管理解析任务。选中视频后可手动选择分析模式，也可交给 Agent 自动判断。分析结果会展示结构化结论、时间戳证据、执行计划、阶段轨迹和质量评估，并支持结合历史上下文继续追问。
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/images/video-library.png"><img src="docs/images/video-library.png" width="100%" alt="DOVideo-AI 视频工作台"></a><br>
+      <b>视频工作台</b><br>
+      <sub>上传视频、管理解析任务</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/images/agent-compose.png"><img src="docs/images/agent-compose.png" width="100%" alt="DOVideo-AI Agent 目标输入"></a><br>
+      <b>Agent 目标输入</b><br>
+      <sub>选择分析模式，输入任务目标</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>更多界面截图</summary>
+
 **登录与注册**
 
-![DoVideoAI 登录与注册](docs/images/login-register.png)
+![DOVideo-AI 登录与注册](docs/images/login-register.png)
 
-**视频工作台**
+**Agent 分析详情**
 
-![DoVideoAI 视频工作台](docs/images/video-library.png)
+<img src="https://github.com/user-attachments/assets/9e04ecca-a2a5-4d59-89d7-8f4329858070" width="100%" alt="DOVideo-AI Agent 分析详情">
 
-**Agent 目标输入**
+</details>
 
-![DoVideoAI Agent 目标输入](docs/images/agent-compose.png)
-
-**Agent 分析结果**
-
-<img width="2886" height="1656" alt="b89cf519f7189cf823507d5c17b0d88d" src="https://github.com/user-attachments/assets/8bfeed0e-28df-4527-86bf-e549f5516dcc" />
-
-<img width="1776" height="1708" alt="a52abccc6447591c6f9a66ad948c5709" src="https://github.com/user-attachments/assets/9e04ecca-a2a5-4d59-89d7-8f4329858070" />
-
-
-
-用户完成登录后，可以上传视频并在工作台管理解析任务；选择视频并输入分析目标后，可以手动选择分析模式，也可以交给 Agent 自动判断。工作台会展示结构化结论、时间戳证据、执行计划、阶段轨迹与质量评估，并支持基于同一视频继续追问；追问历史会通过 Redis 保存，模型可结合多轮对话上下文作答。
+---
 
 ## 核心功能
 
@@ -277,6 +305,10 @@ DoVideoAI
 知识分块与视频预处理分别复用已有检查点，网页资料卡片独立渲染，JSON/文本响应启用压缩。音频、关键帧和分析模式保留原有参数与输出要求。
 
 Java 使用 Google Java Format，网页与扩展使用 Prettier，CI 检查格式、分层依赖与功能回归。开发命令及目录职责见 [贡献规范](CONTRIBUTING.md)，实测结果和边界见 [性能与代码治理报告](docs/performance-review-2026-11-22.md)。
+
+## Star History
+
+[![Star History Chart](https://star-history.dera.page/svg?repos=Xiaoc7r/DOVideo-AI&type=Date)](https://star-history.dera.page/#Xiaoc7r/DOVideo-AI&Date)
 
 ## License
 
