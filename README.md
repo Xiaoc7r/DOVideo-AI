@@ -29,6 +29,12 @@
 
 </div>
 
+## 赞助
+
+[![DOVideo-AI × Infistar 无限星河AI](docs/images/infistar-dovideo-ai.png)](https://www.infistar.cc/register?aff=NQ47XGQE&ref_source=link)
+
+**DOVideo-AI × Infistar 无限星河AI**。Infistar 为本项目提供 API 测试额度和推广合作。部署者可将 Infistar 作为推理和 Embedding 的可选服务商，见[接入配置](docs/infistar.md)。通过[项目专属链接](https://www.infistar.cc/register?aff=NQ47XGQE&ref_source=link)注册可领取平台提供的 ¥5 体验额度，活动细则以平台页面为准。该链接可能为项目带来推广分成。
+
 ## 项目预览
 
 **登录与注册**
@@ -186,6 +192,8 @@ cp .env.example .env
 编辑 `.env`，至少替换数据库、Redis、MinIO、Qdrant 的示例密码并设置 `SILICONFLOW_API_KEY`。全新数据库中 `DB_USERNAME` 与 `MYSQL_APP_USER` 应保持一致；`MYSQL_ROOT_PASSWORD` 仅供数据库初始化使用。密钥只保存在本地 `.env`，不要提交到仓库。
 
 默认 LLM 为 `deepseek-ai/DeepSeek-V3.2`。历史示例模型 `deepseek-ai/DeepSeek-R1-Distill-Qwen-32B` 已被硅基流动禁用，会返回 `Model disabled`。`LLM_TIMEOUT_SECONDS` 默认是 `300`，用于避免长视频证据分析在模型响应尚未返回时过早超时；模型或超时配置变更后需要重启后端。
+
+推理和 Embedding 也可选择 [Infistar 推荐接入配置](docs/infistar.md)。
 
 ### 2. 启动中间件
 
