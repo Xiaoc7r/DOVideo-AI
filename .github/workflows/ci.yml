@@ -24,6 +24,7 @@ jobs:
           cache: maven
       - name: Verify Java and business coverage
         run: |
+          ./mvnw --version || { sleep 5; ./mvnw --version; } || { sleep 15; ./mvnw --version; }
           ./mvnw -B org.jacoco:jacoco-maven-plugin:0.8.13:prepare-agent verify org.jacoco:jacoco-maven-plugin:0.8.13:report
           python3 ../scripts/check-coverage.py target/site/jacoco/jacoco.xml
       - uses: actions/upload-artifact@v4
@@ -54,7 +55,9 @@ jobs:
           java-version: "21"
           cache: maven
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - run: ./mvnw -B test -Dtest=InfrastructureSmokeTest
+      - run: |
+          ./mvnw --version || { sleep 5; ./mvnw --version; } || { sleep 15; ./mvnw --version; }
+          ./mvnw -B test -Dtest=InfrastructureSmokeTest
         working-directory: server
         env:
           DOVIDEO_IT_PORT: ${{ job.services.mysql.ports[3306] }}
