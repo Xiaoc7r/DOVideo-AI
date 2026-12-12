@@ -52,11 +52,11 @@ public class QdrantVectorStore {
     this.collection = collection;
   }
 
-  public void upsert(Long mediaId, List<VideoChunk> chunks) {
-    if (!enabled) return;
+  public int upsert(Long mediaId, List<VideoChunk> chunks) {
+    if (!enabled) return 0;
     List<VideoChunk> vectorized =
         chunks.stream().filter(chunk -> !chunk.embedding().isEmpty()).toList();
-    if (vectorized.isEmpty()) return;
+    if (vectorized.isEmpty()) return 0;
     try {
       ensureCollection(vectorized.get(0).embedding().size());
       JSONArray points = new JSONArray();
@@ -78,6 +78,7 @@ public class QdrantVectorStore {
           new Request.Builder()
               .url(baseUrl + "/collections/" + collection + "/points?wait=true")
               .put(RequestBody.create(body.toString(), JSON_MEDIA_TYPE)));
+      return points.size();
     } catch (RuntimeException e) {
       collectionReady.set(false);
       throw new IllegalStateException("Qdrant 分段向量写入失败", e);
@@ -145,7 +146,7 @@ public class QdrantVectorStore {
               .url(baseUrl + "/collections/" + collection + "/points/delete?wait=true")
               .post(RequestBody.create(body.toString(), JSON_MEDIA_TYPE)));
     } catch (RuntimeException e) {
-      log.warn("qdrant_media_cleanup_failed mediaId={}", mediaId, e);
+      throw new IllegalStateException("Qdrant cleanup failed", e);
     }
   }
 
@@ -156,6 +157,16 @@ public class QdrantVectorStore {
       Request.Builder lookup = request(baseUrl + "/collections/" + collection).get();
       try (Response response = client.newCall(lookup.build()).execute()) {
         if (response.isSuccessful()) {
+          var vectors =
+              JSON.parseObject(response.body().string())
+                  .getJSONObject("result")
+                  .getJSONObject("config")
+                  .getJSONObject("params")
+                  .getJSONObject("vectors");
+          if (vectors == null
+              || vectors.getIntValue("size") != vectorSize
+              || !"Cosine".equalsIgnoreCase(vectors.getString("distance")))
+            throw new IllegalStateException("Qdrant collection dimension or distance mismatch");
           collectionReady.set(true);
           return;
         }

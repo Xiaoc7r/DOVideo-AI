@@ -48,6 +48,7 @@ export function createTaskStreams({ onActiveChange = () => {} } = {}) {
     streams.set(key, { controller, id, type, scope })
     publish()
     let reconnectAttempt = 0
+    let previousStage
     const isActive = () =>
       !controller.signal.aborted &&
       streams.get(key)?.controller === controller &&
@@ -65,6 +66,7 @@ export function createTaskStreams({ onActiveChange = () => {} } = {}) {
           const response = await apiRequest(path, {
             headers: { Accept: 'text/event-stream' },
             signal: controller.signal,
+            timeoutMs: 30 * 60 * 1000,
           })
           if (!isActive()) {
             await response.body?.cancel().catch(() => {})
@@ -95,7 +97,9 @@ export function createTaskStreams({ onActiveChange = () => {} } = {}) {
             response.body,
             async (event) => {
               if (!isActive()) return
-              reconnectAttempt = 0
+              if (event.stage && previousStage && event.stage !== previousStage)
+                reconnectAttempt = 0
+              if (event.stage) previousStage = event.stage
               await onEvent(event, controller.signal)
             },
             controller.signal,

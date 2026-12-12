@@ -33,21 +33,13 @@ export function parseVideoUrl(rawUrl) {
   const url = toUrl(rawUrl)
   if (!url) return { ok: false }
 
-  if (BILI_HOST.test(url.hostname)) {
-    // b23.tv 是 B 站短链，任意路径都指向视频，直接放行。
-    if (url.hostname.endsWith('b23.tv')) return { ok: true, url: url.href }
-    if (url.pathname.startsWith('/video/')) return { ok: true, url: url.href }
-    return { ok: false }
-  }
-  if (YOUTUBE_HOST.test(url.hostname)) {
-    if (url.pathname === '/watch' && url.searchParams.get('v')) return { ok: true, url: url.href }
-    if (/^\/(shorts|live|embed)\/[\w-]+/.test(url.pathname)) return { ok: true, url: url.href }
-    return { ok: false }
-  }
-  if (url.hostname === 'youtu.be' && /^\/[\w-]+/.test(url.pathname)) {
+  if (
+    url.hostname.endsWith('b23.tv') &&
+    BILI_HOST.test(url.hostname) &&
+    /^\/[\w-]+\/?$/.test(url.pathname)
+  )
     return { ok: true, url: url.href }
-  }
-  return { ok: false }
+  return videoKey(url.href) ? { ok: true, url: url.href } : { ok: false }
 }
 
 /**
@@ -86,11 +78,11 @@ export function videoKey(rawUrl) {
       url.pathname === '/watch'
         ? url.searchParams.get('v')
         : /^\/(?:shorts|live|embed)\/([\w-]+)\/?$/.exec(url.pathname)?.[1]
-    return id ? `youtube:${id}` : null
+    return id && /^[\w-]+$/.test(id) ? `youtube:${id}` : null
   }
   if (url.hostname === 'youtu.be') {
-    const id = /^\/([\w-]+)/.exec(url.pathname)?.[1]
-    return id ? `youtube:${id}` : null
+    const id = /^\/([\w-]+)\/?$/.exec(url.pathname)?.[1]
+    return id && /^[\w-]+$/.test(id) ? `youtube:${id}` : null
   }
   return null
 }

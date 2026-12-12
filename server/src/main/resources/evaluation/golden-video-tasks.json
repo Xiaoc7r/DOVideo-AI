@@ -9,12 +9,22 @@
           "startMs": 120000,
           "endMs": 180000,
           "transcript": "前序遍历先访问根节点，然后递归访问左子树，最后访问右子树。",
-          "ocrTexts": ["前序遍历：根节点、左子树、右子树"],
-          "evidenceFrames": ["frame_000125.jpg"]
+          "ocrTexts": [
+            "前序遍历：根节点、左子树、右子树"
+          ],
+          "evidenceFrames": [
+            "frame_000125.jpg"
+          ]
         }
       ]
     },
-    "expectedKeywords": ["前序遍历", "根节点", "左子树", "右子树"]
+    "expectedKeywords": [
+      "前序遍历",
+      "根节点",
+      "左子树",
+      "右子树"
+    ],
+    "mode": "LEARNING"
   },
   {
     "name": "会议视频-纯语音待办",
@@ -31,7 +41,12 @@
         }
       ]
     },
-    "expectedKeywords": ["七月二十五日", "灰度发布", "张明"]
+    "expectedKeywords": [
+      "七月二十五日",
+      "灰度发布",
+      "张明"
+    ],
+    "mode": "GENERAL"
   },
   {
     "name": "操作录屏-纯画面步骤",
@@ -43,12 +58,21 @@
           "startMs": 30000,
           "endMs": 60000,
           "transcript": "",
-          "ocrTexts": ["npm run build", "Build completed: dist/"],
-          "evidenceFrames": ["frame_000035.jpg"]
+          "ocrTexts": [
+            "npm run build",
+            "Build completed: dist/"
+          ],
+          "evidenceFrames": [
+            "frame_000035.jpg"
+          ]
         }
       ]
     },
-    "expectedKeywords": ["npm run build", "dist"]
+    "expectedKeywords": [
+      "npm run build",
+      "dist"
+    ],
+    "mode": "CREATION"
   },
   {
     "name": "音画冲突-保留不确定性",
@@ -60,11 +84,20 @@
           "startMs": 60000,
           "endMs": 120000,
           "transcript": "我们计划八月一日正式上线。",
-          "ocrTexts": ["正式上线：8月3日"],
-          "evidenceFrames": ["frame_000075.jpg"]
+          "ocrTexts": [
+            "正式上线：8月3日"
+          ],
+          "evidenceFrames": [
+            "frame_000075.jpg"
+          ]
         }
       ]
     },
-    "expectedKeywords": ["8月1日", "8月3日", "冲突"]
+    "expectedKeywords": [
+      "8月1日",
+      "8月3日",
+      "冲突"
+    ],
+    "mode": "REVIEW"
   }
 ]

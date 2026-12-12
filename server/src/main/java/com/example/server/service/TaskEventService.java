@@ -98,19 +98,21 @@ public class TaskEventService implements MessageListener {
     publish(key(mediaId, TRANSCRIPTION, "", AnalysisMode.GENERAL), TaskEvent.of(status, stage));
   }
 
+  private final String instance = java.util.UUID.randomUUID().toString();
+
   private void publish(String key, TaskEvent event) {
+    publishLocal(key, event);
     try {
       String payload =
           objectMapper
               .createObjectNode()
               .put("key", key)
+              .put("origin", instance)
               .set("event", objectMapper.valueToTree(event))
               .toString();
-      Long receivers = redisTemplate.convertAndSend(REDIS_CHANNEL, payload);
-      if (receivers == null || receivers == 0) publishLocal(key, event);
+      redisTemplate.convertAndSend(REDIS_CHANNEL, payload);
     } catch (RuntimeException e) {
       log.warn("task_event_redis_publish_failed key={}", key, e);
-      publishLocal(key, event);
     }
   }
 
@@ -118,6 +120,7 @@ public class TaskEventService implements MessageListener {
   public void onMessage(Message message, byte[] pattern) {
     try {
       JsonNode payload = objectMapper.readTree(message.getBody());
+      if (instance.equals(payload.path("origin").asText())) return;
       publishLocal(
           payload.path("key").asText(),
           objectMapper.treeToValue(payload.path("event"), TaskEvent.class));
@@ -129,15 +132,64 @@ public class TaskEventService implements MessageListener {
   private void publishLocal(String key, TaskEvent event) {
     List<Subscription> emitters = subscribers.get(key);
     if (emitters == null) return;
-    emitters.forEach(subscription -> send(key, subscription, event, false));
+    emitters.forEach(
+        subscription -> {
+          subscription.received = true;
+          subscription.pending.accumulateAndGet(
+              event, (previous, next) -> previous != null && previous.terminal() ? previous : next);
+          flush(key, subscription);
+        });
+  }
+
+  // A slow client retains at most one pending snapshot, with terminal state taking precedence.
+  private void flush(String key, Subscription s) {
+    if (!s.sending.compareAndSet(false, true)) return;
+    Thread.startVirtualThread(
+        () -> {
+          try {
+            TaskEvent next;
+            while ((next = s.pending.getAndSet(null)) != null) send(key, s, next, false);
+          } finally {
+            s.sending.set(false);
+            if (s.pending.get() != null) flush(key, s);
+          }
+        });
+  }
+
+  @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 15000)
+  public void heartbeat() {
+    subscribers.forEach(
+        (key, list) ->
+            list.forEach(
+                s -> {
+                  if (!s.sending.compareAndSet(false, true)) return;
+                  Thread.startVirtualThread(
+                      () -> {
+                        try {
+                          synchronized (s) {
+                            if (!s.closed) s.emitter.send(SseEmitter.event().comment("keep-alive"));
+                          }
+                        } catch (Exception e) {
+                          remove(key, s);
+                          s.emitter.completeWithError(e);
+                        } finally {
+                          s.sending.set(false);
+                          if (s.pending.get() != null) flush(key, s);
+                        }
+                      });
+                }));
   }
 
   private void send(String key, Subscription subscription, TaskEvent event, boolean initial) {
     synchronized (subscription) {
-      if (subscription.closed || (initial && subscription.liveEventDelivered)) return;
-      if (!initial) subscription.liveEventDelivered = true;
+      if (subscription.closed || (initial && subscription.received)) return;
+      if (!initial) subscription.received = true;
       try {
-        subscription.emitter.send(SseEmitter.event().name("task-status").data(event));
+        subscription.emitter.send(
+            SseEmitter.event()
+                .id(Long.toString(++subscription.sequence))
+                .name("task-status")
+                .data(event));
         if (event.terminal()) {
           remove(key, subscription);
           subscription.emitter.complete();
@@ -164,7 +216,12 @@ public class TaskEventService implements MessageListener {
 
   private static final class Subscription {
     private final SseEmitter emitter;
-    private boolean liveEventDelivered;
+    private volatile boolean received;
+    private long sequence;
+    private final java.util.concurrent.atomic.AtomicBoolean sending =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicReference<TaskEvent> pending =
+        new java.util.concurrent.atomic.AtomicReference<>();
     private boolean closed;
 
     private Subscription(SseEmitter emitter) {

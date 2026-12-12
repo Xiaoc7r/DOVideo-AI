@@ -22,6 +22,7 @@ class MediaServiceTest {
     MediaFileMapper mapper = mock(MediaFileMapper.class);
     MediaService service =
         new MediaService(
+            mock(MediaCleanup.class),
             mapper,
             mock(StringRedisTemplate.class),
             mock(MinioUtils.class),
@@ -64,6 +65,7 @@ class MediaServiceTest {
     VideoContextService contexts = mock(VideoContextService.class);
     MediaService service =
         new MediaService(
+            mock(MediaCleanup.class),
             mapper,
             redis,
             mock(MinioUtils.class),
@@ -82,7 +84,17 @@ class MediaServiceTest {
         .deleteEvidenceFrames(null);
     doThrow(new IllegalStateException("telemetry unavailable")).when(telemetry).deleteTask(42L);
 
-    assertDoesNotThrow(() -> service.deleteOwnedMedia(42L, 7L));
+    when(mapper.deleteById(42L)).thenReturn(1);
+    org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+    try {
+      assertDoesNotThrow(() -> service.deleteOwnedMedia(42L, 7L));
+      org.springframework.transaction.support.TransactionSynchronizationManager
+          .getSynchronizations()
+          .forEach(org.springframework.transaction.support.TransactionSynchronization::afterCommit);
+    } finally {
+      org.springframework.transaction.support.TransactionSynchronizationManager
+          .clearSynchronization();
+    }
 
     verify(mapper).deleteById(42L);
     verify(checkpoints).deleteMedia(42L);
@@ -117,6 +129,7 @@ class MediaServiceTest {
     when(redis.delete(anyString())).thenAnswer(call -> cache.remove(call.getArgument(0)) != null);
     MediaService service =
         new MediaService(
+            mock(MediaCleanup.class),
             mapper,
             redis,
             mock(MinioUtils.class),

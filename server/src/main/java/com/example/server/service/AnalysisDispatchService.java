@@ -9,15 +9,8 @@ import com.example.server.dto.TaskStatus;
 import com.example.server.entity.MediaFile;
 import com.example.server.exception.BusinessException;
 import com.example.server.utils.AnalysisTaskKeys;
-import java.time.Duration;
-import org.apache.rocketmq.spring.core.RocketMQTemplate;
-import org.redisson.api.RRateLimiter;
-import org.redisson.api.RateIntervalUnit;
-import org.redisson.api.RateType;
-import org.redisson.api.RedissonClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -27,77 +20,73 @@ public class AnalysisDispatchService {
   private static final Logger log = LoggerFactory.getLogger(AnalysisDispatchService.class);
   private static final int USER_REQUESTS_PER_MINUTE = 5;
   private static final int GLOBAL_REQUESTS_PER_MINUTE = 30;
-  private static final Duration ACTIVE_TTL = Duration.ofHours(6);
 
   private final AiService aiService;
   private final MediaService mediaService;
   private final StringRedisTemplate redisTemplate;
-  private final RocketMQTemplate rocketMQTemplate;
-  private final RedissonClient redissonClient;
+  private final AnalysisRuns runs;
   private final TaskEventService taskEventService;
-  private final String analysisTopic;
+  private final AgentCheckpointService checkpoints;
 
   public AnalysisDispatchService(
       AiService aiService,
       MediaService mediaService,
       StringRedisTemplate redisTemplate,
-      RocketMQTemplate rocketMQTemplate,
-      RedissonClient redissonClient,
+      AnalysisRuns runs,
       TaskEventService taskEventService,
-      @Value("${rocketmq.topic.video-analysis:video-analysis-topic}") String analysisTopic) {
+      AgentCheckpointService checkpoints) {
     this.aiService = aiService;
     this.mediaService = mediaService;
     this.redisTemplate = redisTemplate;
-    this.rocketMQTemplate = rocketMQTemplate;
-    this.redissonClient = redissonClient;
+    this.runs = runs;
     this.taskEventService = taskEventService;
-    this.analysisTopic = analysisTopic;
+    this.checkpoints = checkpoints;
   }
 
-  /** 兼容旧调用方:未指定模式时按 GENERAL 提交。 */
-  public SubmissionResult submit(MediaFile mediaFile, String goal, AgentFeedback revision) {
-    return submit(mediaFile, goal, revision, AnalysisMode.GENERAL);
+  public SubmissionResult submit(MediaFile file, String goal, AgentFeedback revision) {
+    return submit(file, goal, revision, AnalysisMode.GENERAL);
   }
 
   public SubmissionResult submit(
-      MediaFile mediaFile, String goal, AgentFeedback revision, AnalysisMode mode) {
-    AnalysisMode resolvedMode = mode == null ? AnalysisMode.GENERAL : mode;
-    Long mediaId = mediaFile.getId();
-    String action =
-        revision == null ? AnalysisTaskMsg.START_ANALYSIS : AnalysisTaskMsg.REVISE_ANALYSIS;
-    String contentHash = revision == null ? contentHash(mediaId) : "media-" + mediaId;
-    String goalDigest = AnalysisTaskKeys.goalDigest(goal, resolvedMode);
-    String activeKey = AnalysisTaskKeys.active(AnalysisTaskKeys.mediaScope(mediaId), goalDigest);
-    Boolean accepted =
-        redisTemplate.opsForValue().setIfAbsent(activeKey, String.valueOf(mediaId), ACTIVE_TTL);
-    if (!Boolean.TRUE.equals(accepted)) return SubmissionResult.DUPLICATE;
-
+      MediaFile file, String goal, AgentFeedback revision, AnalysisMode mode) {
+    var resolved = mode == null ? AnalysisMode.GENERAL : mode;
+    Long id = file.getId();
+    String key =
+        AnalysisTaskKeys.active(
+            AnalysisTaskKeys.mediaScope(id), AnalysisTaskKeys.goalDigest(goal, resolved));
+    var msg =
+        new AnalysisTaskMsg(
+            id,
+            revision == null ? AnalysisTaskMsg.START_ANALYSIS : AnalysisTaskMsg.REVISE_ANALYSIS,
+            revision == null ? contentHash(id) : "media-" + id,
+            goal,
+            resolved.name());
     try {
-      if (!tryAcquireQuota(mediaFile.getUserId())) {
-        redisTemplate.delete(activeKey);
-        return SubmissionResult.RATE_LIMITED;
-      }
-      // 旧结果先留着。消费者真正接手后再切 Checkpoint，MQ 投递失败时用户还有结果可看。
-      if (revision != null) aiService.stageRevision(revision, resolvedMode);
-      publishStatus(
-          mediaId, goal, resolvedMode, TaskStatus.State.QUEUED, "任务正在提交到异步分析队列", TaskStage.QUEUED);
-      rocketMQTemplate.convertAndSend(
-          analysisTopic,
-          new AnalysisTaskMsg(mediaId, action, contentHash, goal, resolvedMode.name()));
+      if (isActive(id, goal, resolved)) return SubmissionResult.DUPLICATE;
+      if (!tryAcquireQuota(file.getUserId())) return SubmissionResult.RATE_LIMITED;
+      runs.create(
+          key,
+          msg,
+          () -> {
+            if (revision != null) aiService.stageRevision(revision, resolved);
+            checkpoints.saveStage(id, goal, resolved, TaskStage.QUEUED);
+          },
+          null);
+    } catch (org.springframework.dao.DuplicateKeyException duplicate) {
+      return SubmissionResult.DUPLICATE;
     } catch (RuntimeException e) {
-      redisTemplate.delete(activeKey);
-      if (revision != null) aiService.cancelStagedRevision(mediaId, goal, resolvedMode);
+      log.error("analysis_dispatch_failed mediaId={}", id, e);
+      try {
+        checkpoints.saveStage(id, goal, resolved, TaskStage.DISPATCH_FAILED);
+      } catch (RuntimeException failure) {
+        log.warn("dispatch_failure_write_failed", failure);
+      }
       publishStatus(
-          mediaId,
-          goal,
-          resolvedMode,
-          TaskStatus.State.FAILED,
-          "分析任务提交失败，请稍后重试",
-          TaskStage.DISPATCH_FAILED);
-      log.error("analysis_dispatch_failed mediaId={} userId={}", mediaId, mediaFile.getUserId(), e);
+          id, goal, resolved, TaskStatus.State.FAILED, "分析任务提交失败，请稍后重试", TaskStage.DISPATCH_FAILED);
       return SubmissionResult.FAILED;
     }
-
+    publishStatus(id, goal, resolved, TaskStatus.State.QUEUED, "任务已进入异步分析队列", TaskStage.QUEUED);
+    runs.dispatch(msg);
     return SubmissionResult.ACCEPTED;
   }
 
@@ -121,9 +110,10 @@ public class AnalysisDispatchService {
 
   public boolean isActive(Long mediaId, String goal, AnalysisMode mode) {
     String goalDigest = AnalysisTaskKeys.goalDigest(goal, mode);
-    return Boolean.TRUE.equals(
-        redisTemplate.hasKey(
-            AnalysisTaskKeys.active(AnalysisTaskKeys.mediaScope(mediaId), goalDigest)));
+    return runs.active(AnalysisTaskKeys.active(AnalysisTaskKeys.mediaScope(mediaId), goalDigest))
+        || Boolean.TRUE.equals(
+            redisTemplate.hasKey(
+                AnalysisTaskKeys.active(AnalysisTaskKeys.mediaScope(mediaId), goalDigest)));
   }
 
   /** 追问和证据检索同样会触发模型调用，统一复用分析配额，避免绕过成本护栏。 */
@@ -141,14 +131,23 @@ public class AnalysisDispatchService {
   }
 
   private boolean tryAcquireQuota(Long userId) {
-    RRateLimiter userLimiter = redissonClient.getRateLimiter("limit:ai:user:" + userId);
-    userLimiter.trySetRate(RateType.OVERALL, USER_REQUESTS_PER_MINUTE, 1, RateIntervalUnit.MINUTES);
-    if (!userLimiter.tryAcquire()) return false;
-
-    RRateLimiter globalLimiter = redissonClient.getRateLimiter("limit:ai:global");
-    globalLimiter.trySetRate(
-        RateType.OVERALL, GLOBAL_REQUESTS_PER_MINUTE, 1, RateIntervalUnit.MINUTES);
-    return globalLimiter.tryAcquire();
+    // Check both counters before charging either. The common hash tag keeps both keys on one shard.
+    var script =
+        new org.springframework.data.redis.core.script.DefaultRedisScript<Long>(
+            """
+ local function used(k) return tonumber(redis.call('get',k) or '0') end
+ if used(KEYS[1])>=tonumber(ARGV[1]) or used(KEYS[2])>=tonumber(ARGV[2]) then return 0 end
+ for _,k in ipairs(KEYS) do if redis.call('incr',k)==1 then redis.call('expire',k,60) end end
+ return 1
+ """,
+            Long.class);
+    return Long.valueOf(1)
+        .equals(
+            redisTemplate.execute(
+                script,
+                java.util.List.of("limit:{ai}:user:" + userId, "limit:{ai}:global"),
+                String.valueOf(USER_REQUESTS_PER_MINUTE),
+                String.valueOf(GLOBAL_REQUESTS_PER_MINUTE)));
   }
 
   private String contentHash(Long mediaId) {

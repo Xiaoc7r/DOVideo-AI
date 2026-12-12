@@ -60,14 +60,6 @@ public class MediaProcessingController {
     if (!transcriptionTaskService.queue(id)) {
       throw new BusinessException(ErrorCode.CONFLICT, "文字提取任务正在处理中");
     }
-    try {
-      transcriptionTaskService.transcribe(id);
-    } catch (RuntimeException e) {
-      // 派发失败要回滚“已排队”标记，避免任务卡在处理中；这是真实的补偿逻辑，予以保留。
-      transcriptionTaskService.rejectQueued(id);
-      log.warn("transcription_dispatch_rejected mediaId={} userId={}", id, userId, e);
-      throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "任务队列已满，请稍后重试");
-    }
     // 异步受理：202 Accepted，结果由 transcription-status / SSE 获取。
     return ResponseEntity.accepted().body(Result.ok());
   }
@@ -98,10 +90,10 @@ public class MediaProcessingController {
   public ResponseEntity<StreamingResponseBody> download(
       @RequestParam Long id, @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
     MediaFile mediaFile = mediaService.requireOwnedMedia(id, userId);
-    Path outputPath = audioExportService.exportMp3(mediaFile);
 
     StreamingResponseBody body =
         output -> {
+          Path outputPath = audioExportService.exportMp3(mediaFile);
           try {
             Files.copy(outputPath, output);
           } finally {

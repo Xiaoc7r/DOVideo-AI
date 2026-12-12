@@ -47,7 +47,7 @@ public class ModeRouter {
     if (goal == null || goal.isBlank()) {
       return new RouteDecision(AnalysisMode.GENERAL, "未提供分析目标,已按通用模式分析");
     }
-    try {
+    try (var deadline = com.example.server.service.AgentExecutionBudget.open(6500)) {
       ModeClassification classification = deepSeekUtils.classifyMode(goal.trim());
       AnalysisMode mode =
           AnalysisMode.fromNullable(classification == null ? null : classification.mode());

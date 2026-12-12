@@ -27,6 +27,7 @@ public class AgentTelemetry {
   private static final int MAX_TRACES = 500;
   private static final Duration TRACE_TTL = Duration.ofDays(7);
 
+  private final Map<String, TraceData> running = new ConcurrentHashMap<>();
   private final Map<String, TraceData> traces = new ConcurrentHashMap<>();
   private final Map<String, String> latestTraceByTask = new ConcurrentHashMap<>();
   private final ThreadLocal<String> currentTrace = new ThreadLocal<>();
@@ -56,6 +57,7 @@ public class AgentTelemetry {
     }
     String traceId = UUID.randomUUID().toString();
     traces.put(traceId, new TraceData(traceId, taskId, goalDigest, taskKey));
+    running.put(traceId, traces.get(traceId));
     latestTraceByTask.put(taskKey, traceId);
     currentTrace.set(traceId);
     persist(traces.get(traceId));
@@ -63,21 +65,26 @@ public class AgentTelemetry {
     return traceId;
   }
 
+  private TraceData find(String id) {
+    return running.getOrDefault(id, traces.get(id));
+  }
+
   public void bind(String traceId) {
     currentTrace.set(traceId);
   }
 
   public void clear() {
+    if (currentTrace.get() != null) running.remove(currentTrace.get());
     currentTrace.remove();
   }
 
   public void flush(String traceId) {
-    TraceData trace = traces.get(traceId);
+    TraceData trace = find(traceId);
     if (trace != null) persist(trace);
   }
 
   public void stage(String traceId, String stage, long startedNanos, boolean success) {
-    TraceData trace = traces.get(traceId);
+    TraceData trace = find(traceId);
     if (trace == null) return;
     long durationMs = (System.nanoTime() - startedNanos) / 1_000_000;
     trace.stageDurations.merge(stage, durationMs, Long::sum);
@@ -95,7 +102,7 @@ public class AgentTelemetry {
 
   public void increment(String traceId, String metric, long amount) {
     if (traceId == null) return;
-    TraceData trace = traces.get(traceId);
+    TraceData trace = find(traceId);
     if (trace != null) trace.increment(metric, amount);
   }
 
@@ -106,7 +113,7 @@ public class AgentTelemetry {
 
   public void valueCurrent(String metric, double value) {
     String traceId = currentTrace.get();
-    TraceData trace = traceId == null ? null : traces.get(traceId);
+    TraceData trace = traceId == null ? null : find(traceId);
     if (trace != null) trace.values.put(metric, value);
   }
 
@@ -123,7 +130,7 @@ public class AgentTelemetry {
       double outputPricePerMillion,
       long startedNanos) {
     String traceId = currentTrace.get();
-    TraceData trace = traceId == null ? null : traces.get(traceId);
+    TraceData trace = traceId == null ? null : find(traceId);
     if (trace == null) return;
 
     long inputTokens = estimateTokens(prompt);
@@ -139,7 +146,7 @@ public class AgentTelemetry {
 
   public BudgetUsage currentUsage() {
     String traceId = currentTrace.get();
-    TraceData trace = traceId == null ? null : traces.get(traceId);
+    TraceData trace = traceId == null ? null : find(traceId);
     return trace == null
         ? new BudgetUsage(0, 0)
         : new BudgetUsage(
@@ -158,12 +165,10 @@ public class AgentTelemetry {
     String goalDigest = AnalysisTaskKeys.goalDigest(goal, mode);
     String taskKey = taskKey(taskId, goalDigest);
     String traceId = latestTraceByTask.get(taskKey);
-    TraceData trace = traceId == null ? null : traces.get(traceId);
-    if (trace != null) return trace.snapshot();
+    TraceData trace = traceId == null ? null : find(traceId);
     try {
-      if (traceId == null) {
-        traceId = redisTemplate.opsForValue().get(latestTraceKey(taskId, goalDigest));
-      }
+      traceId = redisTemplate.opsForValue().get(latestTraceKey(taskId, goalDigest));
+      if (traceId == null && trace != null) return trace.snapshot();
       String snapshot = traceId == null ? null : redisTemplate.opsForValue().get(traceKey(traceId));
       return snapshot == null
           ? Map.of()
@@ -187,6 +192,10 @@ public class AgentTelemetry {
             });
     try {
       Set<String> latestKeys = redisTemplate.opsForSet().members(traceIndexKey(taskId));
+      String ids = traceIndexKey(taskId) + ":ids";
+      Set<String> all = redisTemplate.opsForSet().members(ids);
+      if (all != null) traceIds.addAll(all);
+      redisTemplate.delete(ids);
       if (latestKeys != null) {
         for (String latestKey : latestKeys) {
           String traceId = redisTemplate.opsForValue().get(latestKey);
@@ -199,7 +208,8 @@ public class AgentTelemetry {
     } catch (RuntimeException e) {
       log.warn("agent_trace_cleanup_failed taskId={}", taskId, e);
     }
-    traceIds.forEach(traces::remove);
+    traces.values().removeIf(t -> t.taskId.equals(taskId));
+    running.values().removeIf(t -> t.taskId.equals(taskId));
   }
 
   private void persist(TraceData trace) {
@@ -210,6 +220,9 @@ public class AgentTelemetry {
               traceKey(trace.traceId),
               objectMapper.writeValueAsString(trace.snapshot()),
               TRACE_TTL);
+      String ids = traceIndexKey(trace.taskId) + ":ids";
+      redisTemplate.opsForSet().add(ids, trace.traceId);
+      redisTemplate.expire(ids, TRACE_TTL);
       String latestKey = latestTraceKey(trace.taskId, trace.goalDigest);
       redisTemplate.opsForValue().set(latestKey, trace.traceId, TRACE_TTL);
       redisTemplate.opsForSet().add(traceIndexKey(trace.taskId), latestKey);

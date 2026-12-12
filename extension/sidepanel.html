@@ -10,6 +10,7 @@
     <header class="topbar">
       <span class="brand">DoVideoAI</span>
       <span id="top-status" class="top-status"></span>
+      <button type="button" id="logout" class="ghost" hidden>退出账号</button>
     </header>
 
     <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
@@ -29,11 +30,8 @@
           <button type="submit" id="login-submit" class="primary">登录</button>
         </form>
         <p class="hint">
-          还没有账号？请先到网页端注册：<a
-            href="http://localhost:5173"
-            target="_blank"
-            rel="noreferrer"
-            >localhost:5173</a
+          还没有账号？请先到网页端注册：<a id="web-home" target="_blank" rel="noreferrer"
+            >打开网页版</a
           >
         </p>
       </section>
@@ -72,7 +70,8 @@
         <p id="status-message" class="status" role="status" aria-live="polite"></p>
         <!-- 渲染后的结果容器：由 markdownView.js 用 createElement 填充，不经过 innerHTML -->
         <div id="result" class="result"></div>
-        <button id="back-btn" type="button" class="ghost" hidden>返回</button>
+        <button id="reconnect" type="button" class="ghost" hidden>重新连接</button
+        ><button id="back-btn" type="button" class="ghost" hidden>返回</button>
       </section>
     </main>
 

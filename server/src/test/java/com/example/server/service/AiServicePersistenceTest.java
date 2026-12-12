@@ -114,6 +114,9 @@ class AiServicePersistenceTest {
     assertFalse(service.reuseResult(7L, 8L, result, AnalysisMode.GENERAL));
     when(checkpoints.loadContext(8L)).thenReturn(context);
     assertTrue(service.reuseResult(7L, 8L, result, AnalysisMode.GENERAL));
+    verify(checkpoints, never()).saveContext(anyLong(), any(VideoContext.class));
+    when(checkpoints.loadContext(7L)).thenReturn(null);
+    assertTrue(service.reuseResult(7L, 8L, result, AnalysisMode.GENERAL));
     verify(checkpoints)
         .saveContext(
             eq(7L),

@@ -110,12 +110,20 @@ public class AgentCheckpointService {
     rememberGoalKey(mediaId, key);
   }
 
+  private String chunkField = "chunks:v2";
+
+  @org.springframework.beans.factory.annotation.Autowired
+  void configureChunkSchema(
+      @org.springframework.beans.factory.annotation.Value("${ai.embedding.model}") String model) {
+    chunkField = "chunks:v2:" + AnalysisTaskKeys.goalDigest(model);
+  }
+
   public List<VideoChunk> loadChunks(Long mediaId) {
     return checkpointRepository.read(
         mediaId,
-        mediaCheckpoint("chunks"),
+        mediaCheckpoint(chunkField),
         checkpointKey(mediaId),
-        "chunks",
+        chunkField,
         new TypeReference<List<VideoChunk>>() {});
   }
 
@@ -134,10 +142,10 @@ public class AgentCheckpointService {
   public void saveChunks(Long mediaId, List<VideoChunk> chunks) {
     checkpointRepository.write(
         mediaId,
-        mediaCheckpoint("chunks"),
+        mediaCheckpoint(chunkField),
         mediaCheckpoint("stage"),
         checkpointKey(mediaId),
-        "chunks",
+        chunkField,
         TaskStage.CHUNKS_COMPLETED,
         List.copyOf(chunks));
   }
@@ -259,6 +267,18 @@ public class AgentCheckpointService {
     if (revision == null) return false;
     if (revision.applied()) return true;
 
+    AgentState prior = loadResult(mediaId, goal, mode);
+    if (prior != null && prior.result() != null) {
+      String archive = key + ":previous";
+      checkpointRepository.writeStandalone(
+          mediaId,
+          "previous:" + AnalysisTaskKeys.goalDigest(goal, mode),
+          archive,
+          "previous",
+          TaskStage.COMPLETED,
+          prior);
+      rememberGoalKey(mediaId, archive);
+    }
     checkpointRepository.deleteByPrefix(mediaId, goalCheckpoint(goal, mode, ""));
     redisTemplate.delete(goalKey(mediaId, goal, mode));
     if (revision.plan() != null) savePlan(mediaId, goal, mode, revision.plan());
@@ -326,9 +346,13 @@ public class AgentCheckpointService {
     String key = goalKey(mediaId, goal, mode);
     checkpointRepository.writeStage(
         mediaId, goalCheckpoint(goal, mode, "stage"), key, TaskStage.FAILED);
-    redisTemplate.opsForHash().put(key, "failedStage", failedStage.name());
-    redisTemplate.opsForHash().put(key, "errorType", error.getClass().getSimpleName());
-    redisTemplate.expire(key, Duration.ofDays(7));
+    checkpointRepository.writeStandalone(
+        mediaId,
+        goalCheckpoint(goal, mode, "failure"),
+        key,
+        "failure",
+        TaskStage.FAILED,
+        java.util.Map.of("stage", failedStage.name(), "type", error.getClass().getSimpleName()));
     rememberGoalKey(mediaId, key);
   }
 
@@ -339,6 +363,10 @@ public class AgentCheckpointService {
       List<String> keys = new ArrayList<>();
       keys.add(checkpointKey(mediaId));
       keys.add(feedbackKey(mediaId));
+      String history = "followup:index:" + mediaId;
+      Set<String> related = redisTemplate.opsForSet().members(history);
+      if (related != null) keys.addAll(related);
+      keys.add(history);
       keys.add(goalIndexKey(mediaId));
       if (goalKeys != null) keys.addAll(goalKeys);
       redisTemplate.delete(keys);
@@ -389,4 +417,13 @@ public class AgentCheckpointService {
   }
 
   private record RevisionCheckpoint(AgentState.AgentPlan plan, boolean applied) {}
+
+  public AgentState previous(Long mediaId, String goal, AnalysisMode mode) {
+    return checkpointRepository.read(
+        mediaId,
+        "previous:" + AnalysisTaskKeys.goalDigest(goal, mode),
+        revisionKey(mediaId, goal, mode) + ":previous",
+        "previous",
+        AgentState.class);
+  }
 }

@@ -52,12 +52,17 @@ public class OfflineAgentEvaluationRunner implements ApplicationRunner {
       String traceId = telemetry.start(-1L - index, task.context().userGoal());
       telemetry.bind(traceId);
       try {
-        AgentState state = agentLoopService.run(task.context());
+        var profile =
+            new com.example.server.service.mode.ModeRegistry()
+                .of(com.example.server.dto.AnalysisMode.fromRequest(task.mode()));
+        AgentState state = agentLoopService.run(null, task.context(), profile);
         Map<String, Object> metrics = evaluationService.evaluate(task.context(), state);
         double keywordCoverage =
-            keywordCoverage(state.result().toMarkdown(), task.expectedKeywords());
+            keywordCoverage(
+                String.join(" ", state.result().conclusions()), task.expectedKeywords());
         boolean success =
-            Boolean.TRUE.equals(metrics.get("structuredValid"))
+            AgentLoopService.isResultValid(state.result(), profile)
+                && Boolean.TRUE.equals(metrics.get("criticPassed"))
                 && ((Number) metrics.get("claimEvidenceSupportRate")).doubleValue() >= 0.8
                 && keywordCoverage >= 0.8;
         if (success) passed++;
@@ -75,6 +80,8 @@ public class OfflineAgentEvaluationRunner implements ApplicationRunner {
       }
     }
     log.info("offline_agent_evaluation_completed passed={} total={}", passed, tasks.size());
+    if (passed != tasks.size() || tasks.isEmpty())
+      throw new IllegalStateException("离线评测未通过 " + passed + "/" + tasks.size());
   }
 
   private double keywordCoverage(String output, List<String> expectedKeywords) {
@@ -88,7 +95,8 @@ public class OfflineAgentEvaluationRunner implements ApplicationRunner {
     return (double) hits / expectedKeywords.size();
   }
 
-  public record GoldenTask(String name, VideoContext context, List<String> expectedKeywords) {
+  public record GoldenTask(
+      String name, String mode, VideoContext context, List<String> expectedKeywords) {
     public GoldenTask {
       if (name == null || name.isBlank())
         throw new IllegalArgumentException("task name is required");

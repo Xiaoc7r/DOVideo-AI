@@ -47,14 +47,18 @@ public class AnalysisStatusService {
     TaskStage stage = checkpointService.loadStage(mediaId, goal, mode);
     if (active) {
       TaskStatus.State state =
-          stage == null ? TaskStatus.State.QUEUED : TaskStatus.State.PROCESSING;
+          stage == null || stage == TaskStage.QUEUED
+              ? TaskStatus.State.QUEUED
+              : TaskStatus.State.PROCESSING;
       return TaskStatus.of(state, statusMessage(stage));
     }
+    if (stage == TaskStage.DISPATCH_FAILED)
+      return TaskStatus.of(TaskStatus.State.FAILED, "任务提交失败，请重试");
     if (stage == TaskStage.BUDGET_EXHAUSTED) {
-      return TaskStatus.of(TaskStatus.State.FAILED, "Agent 已达到本次任务预算，请调整目标后重试");
+      return failed(mediaId, goal, mode, "Agent 已达到本次任务预算，请调整目标后重试");
     }
     if (stage == TaskStage.FAILED || stage == TaskStage.DEAD_LETTERED) {
-      return TaskStatus.of(TaskStatus.State.FAILED, "分析失败，请稍后重试");
+      return failed(mediaId, goal, mode, "分析失败，请稍后重试");
     }
     return TaskStatus.of(TaskStatus.State.NOT_STARTED, "尚未提交分析任务");
   }
@@ -79,5 +83,25 @@ public class AnalysisStatusService {
       case RETRYING -> "任务执行异常，正在自动重试";
       default -> "正在分析视频";
     };
+  }
+
+  private TaskStatus failed(Long id, String goal, AnalysisMode mode, String message) {
+    var previous = checkpointService.previous(id, goal, mode);
+    return previous == null
+        ? TaskStatus.of(TaskStatus.State.FAILED, message)
+        : new TaskStatus(
+            TaskStatus.State.FAILED, TaskStatus.completed(previous).result(), message + "，已保留上次报告");
+  }
+
+  public com.example.server.dto.TaskEvent snapshot(Long id, String goal, AnalysisMode mode) {
+    TaskStage before = stage(id, goal, mode);
+    TaskStatus status = current(id, goal, mode);
+    TaskStage after = stage(id, goal, mode);
+    if (after != before) status = current(id, goal, mode);
+    if (status.state() == TaskStatus.State.COMPLETED) after = TaskStage.COMPLETED;
+    else if (status.state() == TaskStatus.State.QUEUED) after = TaskStage.QUEUED;
+    else if (status.state() == TaskStatus.State.PROCESSING && after == TaskStage.COMPLETED)
+      after = null;
+    return com.example.server.dto.TaskEvent.of(status, after);
   }
 }

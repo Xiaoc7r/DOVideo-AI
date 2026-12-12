@@ -2,14 +2,13 @@ import { apiRequest } from './api.js'
 
 const CHUNK_SIZE = 5 * 1024 * 1024
 const UPLOAD_CONCURRENCY = 3
-const MAX_TOTAL_CHUNKS = 410
 const CHUNK_MAX_ATTEMPTS = 4
 const CHUNK_RETRY_BASE_MS = 800
 const CHUNK_RETRY_CEILING_MS = 8_000
 const SPEED_WINDOW_MS = 8_000
 const SPEED_MIN_SAMPLE_MS = 1_500
 
-export const MAX_UPLOAD_BYTES = MAX_TOTAL_CHUNKS * CHUNK_SIZE
+export const MAX_UPLOAD_BYTES = 2048 * 1024 * 1024
 
 /** 用户主动取消上传时抛出，调用方据此区分“取消”与“失败”。 */
 export class UploadAbortedError extends Error {
@@ -102,6 +101,7 @@ export function forgetUploadProgress(file, userId) {
   if (!file) return
   try {
     localStorage.removeItem(storageKey(file, userId))
+    localStorage.removeItem(storageKey(file, userId) + ':fingerprint')
   } catch {
     // 同上，忽略存储不可用。
   }
@@ -215,6 +215,7 @@ export async function uploadVideoInChunks(file, onProgress = () => {}, signal, u
  *   "uploadId does not exist or has expired" / "invalid uploadId"
  */
 function isDeadUploadSession(status, detail) {
+  if (status === 410) return true
   if (status !== 400) return false
   const text = (detail || '').toLowerCase()
   return (
@@ -225,13 +226,18 @@ function isDeadUploadSession(status, detail) {
 }
 
 async function resolveUploadSession(file, totalChunks, signal, userId) {
-  const scopedUploadId = readStoredUploadId(file, userId)
+  const fingerprint = await fileIdentity(file, signal)
+  let scopedUploadId = readStoredUploadId(file, userId)
+  try {
+    const previous = localStorage.getItem(storageKey(file, userId) + ':fingerprint')
+    if (previous && previous !== fingerprint) scopedUploadId = null
+  } catch {}
   const legacyUploadId = scopedUploadId ? null : readLegacyUploadId(file)
   const storedUploadId = scopedUploadId || legacyUploadId
   if (storedUploadId) {
     let response
     try {
-      const params = new URLSearchParams({ uploadId: storedUploadId })
+      const params = new URLSearchParams({ uploadId: storedUploadId, fingerprint })
       response = await uploadRequest(`/media/upload-status?${params}`, { signal })
     } catch (error) {
       if (isAbortError(error, signal)) throw new UploadAbortedError()
@@ -274,14 +280,47 @@ async function resolveUploadSession(file, totalChunks, signal, userId) {
     }
   }
 
-  const uploadId = await initializeUpload(file.name, totalChunks, signal)
+  const uploadId = await initializeUpload(file.name, totalChunks, signal, file.size, fingerprint)
   throwIfAborted(signal)
-  writeStoredUploadId(file, uploadId, userId)
+  if (writeStoredUploadId(file, uploadId, userId)) {
+    try {
+      localStorage.setItem(storageKey(file, userId) + ':fingerprint', fingerprint)
+    } catch {}
+  }
   return { uploadId, uploadedChunks: new Set() }
 }
 
-async function initializeUpload(filename, totalChunks, signal) {
-  const params = new URLSearchParams({ filename, totalChunks: String(totalChunks) })
+async function fileIdentity(file, signal) {
+  const hashes = new Uint8Array(Math.ceil(file.size / CHUNK_SIZE) * 32)
+  for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
+    throwIfAborted(signal)
+    const bytes = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer()
+    hashes.set(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+      (offset / CHUNK_SIZE) * 32,
+    )
+  }
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', hashes)), (b) =>
+    b.toString(16).padStart(2, '0'),
+  ).join('')
+}
+export async function abandonUpload(file, userId) {
+  const uploadId = readStoredUploadId(file, userId)
+  if (uploadId) {
+    const r = await apiRequest('/media/upload-session?' + new URLSearchParams({ uploadId }), {
+      method: 'DELETE',
+    })
+    if (!r.ok && r.status !== 410) throw Error(await r.text())
+  }
+  forgetUploadProgress(file, userId)
+}
+async function initializeUpload(filename, totalChunks, signal, size, fingerprint) {
+  const params = new URLSearchParams({
+    filename,
+    totalChunks: String(totalChunks),
+    size: String(size),
+    fingerprint,
+  })
   const response = await uploadRequest(`/media/init-upload?${params}`, {
     method: 'POST',
     signal,

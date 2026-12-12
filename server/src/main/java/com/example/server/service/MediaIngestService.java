@@ -17,9 +17,14 @@ public class MediaIngestService {
   private final MinioUtils minioUtils;
   private final YtDlpUtils ytDlpUtils;
   private final MediaService mediaService;
+  private final com.example.server.utils.MediaProcessRunner processes;
 
   public MediaIngestService(
-      MinioUtils minioUtils, YtDlpUtils ytDlpUtils, MediaService mediaService) {
+      MinioUtils minioUtils,
+      YtDlpUtils ytDlpUtils,
+      MediaService mediaService,
+      com.example.server.utils.MediaProcessRunner processes) {
+    this.processes = processes;
     this.minioUtils = minioUtils;
     this.ytDlpUtils = ytDlpUtils;
     this.mediaService = mediaService;
@@ -29,9 +34,18 @@ public class MediaIngestService {
     if (file == null || file.isEmpty()) throw new IllegalArgumentException("上传文件不能为空");
 
     String filename = mediaService.normalizeVideoFilename(file.getOriginalFilename());
-    String md5 = mediaService.calculateMd5(file);
-    String fileUrl = minioUtils.uploadFile(file);
-    return mediaService.saveUploadedMedia(filename, fileUrl, userId, md5);
+    var temp =
+        java.nio.file.Files.createTempFile(
+            "media-direct-", filename.substring(filename.lastIndexOf('.')));
+    try {
+      file.transferTo(temp);
+      processes.probe(temp.toString());
+      String md5 = mediaService.calculateMd5(temp.toFile());
+      return mediaService.saveUploadedMedia(
+          filename, minioUtils.uploadLocalFile(temp.toFile(), filename), userId, md5);
+    } finally {
+      java.nio.file.Files.deleteIfExists(temp);
+    }
   }
 
   public MediaFile ingestUrl(String url, Long userId) throws Exception {
@@ -40,6 +54,7 @@ public class MediaIngestService {
     File tempFile = null;
     try {
       tempFile = ytDlpUtils.downloadVideo(url);
+      processes.probe(tempFile.toString());
       String md5 = mediaService.calculateMd5(tempFile);
       String fileUrl = minioUtils.uploadLocalFile(tempFile);
       return mediaService.saveUploadedMedia("WEB_" + tempFile.getName(), fileUrl, userId, md5);

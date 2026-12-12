@@ -6,15 +6,8 @@ import static org.mockito.Mockito.*;
 
 import com.example.server.dto.*;
 import com.example.server.entity.MediaFile;
-import java.time.Duration;
-import java.util.HashMap;
-import java.util.Map;
-import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.Test;
-import org.redisson.api.RRateLimiter;
-import org.redisson.api.RedissonClient;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
 
 class AnalysisDispatchServiceTest {
   @Test
@@ -38,8 +31,8 @@ class AnalysisDispatchServiceTest {
                   TaskStage.COMPLETED);
               return null;
             })
-        .when(fixture.mq)
-        .convertAndSend(anyString(), any(AnalysisTaskMsg.class));
+        .when(fixture.runs)
+        .dispatch(any(AnalysisTaskMsg.class));
     assertEquals(
         AnalysisDispatchService.SubmissionResult.ACCEPTED,
         fixture.service.submit(media(), "goal", null));
@@ -47,31 +40,17 @@ class AnalysisDispatchServiceTest {
   }
 
   @Test
-  void dispatchFailureTerminatesThePreviouslyPublishedQueuedState() {
-    Fixture fixture = fixture();
-    doThrow(new IllegalStateException("broker unavailable"))
-        .when(fixture.mq)
-        .convertAndSend(anyString(), any(AnalysisTaskMsg.class));
+  void failedTransactionIsVisibleAndDoesNotDispatch() {
+    var fixture = fixture();
+    doThrow(new IllegalStateException("DB failure"))
+        .when(fixture.runs)
+        .create(anyString(), any(), any(), isNull());
     assertEquals(
         AnalysisDispatchService.SubmissionResult.FAILED,
         fixture.service.submit(media(), "goal", null));
-    var order = inOrder(fixture.events);
-    order
-        .verify(fixture.events)
-        .publishAnalysis(
-            eq(7L),
-            eq("goal"),
-            eq(AnalysisMode.GENERAL),
-            argThat(status -> status.state() == TaskStatus.State.QUEUED),
-            eq(TaskStage.QUEUED));
-    order
-        .verify(fixture.events)
-        .publishAnalysis(
-            eq(7L),
-            eq("goal"),
-            eq(AnalysisMode.GENERAL),
-            argThat(status -> status.state() == TaskStatus.State.FAILED),
-            eq(TaskStage.DISPATCH_FAILED));
+    verify(fixture.checkpoints)
+        .saveStage(7L, "goal", AnalysisMode.GENERAL, TaskStage.DISPATCH_FAILED);
+    verify(fixture.runs, never()).dispatch(any());
   }
 
   @Test
@@ -83,31 +62,26 @@ class AnalysisDispatchServiceTest {
     assertEquals(
         AnalysisDispatchService.SubmissionResult.ACCEPTED,
         fixture.service.submit(media(), "goal", null));
-    verify(fixture.mq).convertAndSend(eq("analysis"), any(AnalysisTaskMsg.class));
+    verify(fixture.runs).dispatch(any(AnalysisTaskMsg.class));
   }
 
   private Fixture fixture() {
     StringRedisTemplate redis = mock(StringRedisTemplate.class);
-    ValueOperations<String, String> values = mock(ValueOperations.class);
-    when(redis.opsForValue()).thenReturn(values);
-    when(values.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
-    RedissonClient redisson = mock(RedissonClient.class);
-    RRateLimiter limiter = mock(RRateLimiter.class);
-    when(redisson.getRateLimiter(anyString())).thenReturn(limiter);
-    when(limiter.tryAcquire()).thenReturn(true);
-    RocketMQTemplate mq = mock(RocketMQTemplate.class);
-    TaskEventService events = mock(TaskEventService.class);
+    doReturn(1L)
+        .when(redis)
+        .execute(
+            any(org.springframework.data.redis.core.script.RedisScript.class),
+            anyList(),
+            any(Object[].class));
+    var runs = mock(AnalysisRuns.class);
+    var events = mock(TaskEventService.class);
+    var checkpoints = mock(AgentCheckpointService.class);
     return new Fixture(
         new AnalysisDispatchService(
-            mock(AiService.class),
-            mock(MediaService.class),
-            redis,
-            mq,
-            redisson,
-            events,
-            "analysis"),
-        mq,
-        events);
+            mock(AiService.class), mock(MediaService.class), redis, runs, events, checkpoints),
+        runs,
+        events,
+        checkpoints);
   }
 
   private MediaFile media() {
@@ -118,33 +92,24 @@ class AnalysisDispatchServiceTest {
   }
 
   private record Fixture(
-      AnalysisDispatchService service, RocketMQTemplate mq, TaskEventService events) {}
+      AnalysisDispatchService service,
+      AnalysisRuns runs,
+      TaskEventService events,
+      AgentCheckpointService checkpoints) {}
 
   @Test
   void identicalContentInDifferentMediaRecordsGetsIndependentTasksButSameMediaCannotOverlap() {
-    StringRedisTemplate redis = mock(StringRedisTemplate.class);
-    ValueOperations<String, String> values = mock(ValueOperations.class);
-    when(redis.opsForValue()).thenReturn(values);
-    Map<String, String> active = new HashMap<>();
-    when(values.setIfAbsent(anyString(), anyString(), any(Duration.class)))
-        .thenAnswer(call -> active.putIfAbsent(call.getArgument(0), call.getArgument(1)) == null);
-    when(redis.hasKey(anyString())).thenAnswer(call -> active.containsKey(call.getArgument(0)));
-    RedissonClient redisson = mock(RedissonClient.class);
-    RRateLimiter limiter = mock(RRateLimiter.class);
-    when(redisson.getRateLimiter(anyString())).thenReturn(limiter);
-    when(limiter.tryAcquire()).thenReturn(true);
-    MediaService media = mock(MediaService.class);
-    when(media.contentHash(anyLong())).thenReturn("a".repeat(32));
-    RocketMQTemplate mq = mock(RocketMQTemplate.class);
-    AnalysisDispatchService dispatch =
-        new AnalysisDispatchService(
-            mock(AiService.class),
-            media,
-            redis,
-            mq,
-            redisson,
-            mock(TaskEventService.class),
-            "analysis");
+    var f = fixture();
+    var dispatch = f.service;
+    var active = new java.util.HashSet<String>();
+    when(f.runs.active(anyString())).thenAnswer(c -> active.contains(c.getArgument(0)));
+    doAnswer(
+            c -> {
+              active.add(c.getArgument(0));
+              return null;
+            })
+        .when(f.runs)
+        .create(anyString(), any(), any(), isNull());
     MediaFile first = new MediaFile();
     first.setId(7L);
     first.setUserId(1L);
@@ -165,6 +130,6 @@ class AnalysisDispatchServiceTest {
         dispatch.submit(first, "goal", revision));
     assertTrue(dispatch.isActive(7L, "goal"));
     assertTrue(dispatch.isActive(8L, "goal"));
-    verify(mq, times(2)).convertAndSend(eq("analysis"), any(AnalysisTaskMsg.class));
+    verify(f.runs, times(2)).dispatch(any());
   }
 }

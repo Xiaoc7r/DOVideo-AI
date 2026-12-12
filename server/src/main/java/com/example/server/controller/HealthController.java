@@ -11,4 +11,35 @@ public class HealthController {
   public Result<String> health() {
     return Result.ok("UP");
   }
+
+  private final org.springframework.jdbc.core.JdbcTemplate db;
+  private final org.springframework.data.redis.core.StringRedisTemplate redis;
+  private final io.minio.MinioClient minio;
+  private final String bucket;
+
+  public HealthController(
+      org.springframework.jdbc.core.JdbcTemplate db,
+      org.springframework.data.redis.core.StringRedisTemplate redis,
+      io.minio.MinioClient minio,
+      @org.springframework.beans.factory.annotation.Value("${minio.bucketName}") String bucket) {
+    this.db = db;
+    this.redis = redis;
+    this.minio = minio;
+    this.bucket = bucket;
+  }
+
+  @GetMapping("/ready")
+  public org.springframework.http.ResponseEntity<String> ready() {
+    try {
+      db.queryForObject("select 1", Integer.class);
+      String pong =
+          redis.execute((org.springframework.data.redis.core.RedisCallback<String>) c -> c.ping());
+      if ("PONG".equals(pong)
+          && minio.bucketExists(io.minio.BucketExistsArgs.builder().bucket(bucket).build()))
+        return org.springframework.http.ResponseEntity.ok("READY");
+    } catch (Exception ignored) {
+      /* readiness intentionally omits dependency error details */
+    }
+    return org.springframework.http.ResponseEntity.status(503).body("UNAVAILABLE");
+  }
 }

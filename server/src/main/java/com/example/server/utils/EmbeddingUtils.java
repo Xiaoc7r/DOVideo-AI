@@ -52,7 +52,12 @@ public class EmbeddingUtils {
                       requestJson.toString(), MediaType.parse("application/json; charset=utf-8")))
               .build();
 
-      try (Response response = client.newCall(request).execute()) {
+      var call = client.newCall(request);
+      call.timeout()
+          .timeout(
+              Math.min(120000L, com.example.server.service.AgentExecutionBudget.remainingMillis()),
+              TimeUnit.MILLISECONDS);
+      try (Response response = call.execute()) {
         if (!response.isSuccessful() || response.body() == null) {
           throw new IllegalStateException("Embedding API failed: " + response.code());
         }

@@ -32,7 +32,7 @@ public class OcrUtils {
       output = Files.createTempFile("dovideo-ocr-", ".txt");
       ProcessBuilder process =
           new ProcessBuilder(ocrCommand, image.getAbsolutePath(), "stdout", "-l", "chi_sim+eng")
-              .redirectErrorStream(true)
+              .redirectError(ProcessBuilder.Redirect.DISCARD)
               .redirectOutput(output.toFile());
       int exitCode = processes.run(process, Duration.ofMinutes(2));
       if (exitCode != 0) {

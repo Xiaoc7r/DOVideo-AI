@@ -66,6 +66,7 @@ public class SegmentedTranscriptionService {
     }
 
     List<TranscriptSegment> result = new ArrayList<>();
+    var missing = new java.util.ArrayList<Long>();
     int failedSegments = 0;
     RuntimeException lastSegmentError = null;
     for (int i = 0; i < audioFiles.size(); i++) {
@@ -81,6 +82,8 @@ public class SegmentedTranscriptionService {
                   segmentIndex * SEGMENT_MS, (segmentIndex + 1) * SEGMENT_MS, text));
         }
       } catch (RuntimeException e) {
+        if (e instanceof IllegalArgumentException) throw e;
+        missing.add(segmentIndex);
         failedSegments++;
         lastSegmentError = e;
         telemetry.increment(traceId, "asrSegmentFailures", 1);
@@ -93,6 +96,7 @@ public class SegmentedTranscriptionService {
       // 于是参数错误也会被当成抖动反复重试整条 ASR+LLM 流水线。
       throw new IllegalStateException("所有 ASR 分片均处理失败", lastSegmentError);
     }
+    if (!missing.isEmpty()) throw new IncompleteTranscript(missing, lastSegmentError);
     return result;
   }
 
@@ -105,6 +109,7 @@ public class SegmentedTranscriptionService {
     Path workDir =
         Path.of(System.getProperty("java.io.tmpdir"), "transcription-" + UUID.randomUUID());
     try {
+      if (!processes.probe(videoPath).hasAudio()) throw new IllegalArgumentException("视频没有音轨");
       return transcribe(videoPath, workDir, null).stream()
           .map(TranscriptSegment::text)
           .filter(text -> !text.isBlank())
@@ -132,6 +137,19 @@ public class SegmentedTranscriptionService {
               });
     } catch (Exception e) {
       log.warn("transcription_temporary_directory_cleanup_failed path={}", directory, e);
+    }
+  }
+
+  public static class IncompleteTranscript extends IllegalStateException {
+    private final List<Long> missing;
+
+    IncompleteTranscript(List<Long> missing, Throwable error) {
+      super("部分转写失败，缺失分钟片段 " + missing + "，请重试", error);
+      this.missing = List.copyOf(missing);
+    }
+
+    public List<Long> missing() {
+      return missing;
     }
   }
 }

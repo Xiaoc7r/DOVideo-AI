@@ -1,9 +1,16 @@
-import { API_BASE } from './lib/config.js'
+import { importVideo } from './lib/linkImport.js'
+import { API_BASE, WEB_HOME } from './lib/config.js'
 import { normalizeHttpUrl, isSameVideo, parseVideoUrl, withTimestamp } from './lib/urlParser.js'
 import { consumeTaskStream } from './lib/sseParser.js'
 import { renderResult } from './lib/markdownView.js'
 import { ANALYSIS_STAGES, analysisStageLabelOf, analysisStageOf } from './lib/stageProgress.js'
 
+const TASK_KEY = 'activeAnalysis'
+const store = chrome.storage.session || chrome.storage.local
+let importedMedia
+async function forgetTask() {
+  await store.remove(TASK_KEY)
+}
 const TOKEN_KEY = 'authToken'
 const DEFAULT_GOAL = '理解视频核心内容，提炼关键结论，并给出带时间戳的证据和可执行建议'
 const MAX_RECONNECT = 3
@@ -49,6 +56,8 @@ async function setToken(token) {
 
 async function clearToken() {
   await chrome.storage.local.remove(TOKEN_KEY)
+  importedMedia = null
+  await forgetTask()
 }
 
 function isEnvelope(payload) {
@@ -84,7 +93,11 @@ async function apiRequest(path, options = {}) {
 
   let response
   try {
-    response = await fetch(`${API_BASE}${path}`, { ...options, headers })
+    response = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+      signal: options.signal ?? AbortSignal.timeout(path.includes('upload-url') ? 600000 : 30000),
+    })
   } catch (error) {
     if (error?.name === 'AbortError') throw error
     throw new Error(`无法连接后端服务（${API_BASE}），请先启动 server`, { cause: error })
@@ -102,13 +115,17 @@ async function apiRequest(path, options = {}) {
   const contentType = response.headers.get('content-type') || ''
   if (!contentType.includes('application/json')) return response
 
+  const text = await response.text()
   let envelope
   try {
-    envelope = await response.clone().json()
-  } catch {
-    return response
-  }
-  if (!isEnvelope(envelope)) return response
+    envelope = JSON.parse(text)
+  } catch {}
+  if (!isEnvelope(envelope))
+    return new Response(text, {
+      headers: response.headers,
+      status: response.status,
+      statusText: response.statusText,
+    })
   return unwrap(response, envelope)
 }
 
@@ -140,6 +157,8 @@ function showNotice(text, isError = false) {
 }
 
 function showView(name) {
+  $('logout').hidden = name === 'login'
+  $('reconnect').hidden = true
   els.loginView.hidden = name !== 'login'
   els.readyView.hidden = name !== 'ready'
   els.runningView.hidden = name !== 'running'
@@ -277,7 +296,8 @@ function startStream(mediaId, goal, mode) {
   const controller = new AbortController()
   streamController = controller
   const isActive = () => streamController === controller && !controller.signal.aborted
-  let attempt = 0
+  let attempt = 0,
+    previousStage
   const params = new URLSearchParams({ id: String(mediaId), goal, mode })
 
   const run = async () => {
@@ -311,7 +331,8 @@ function startStream(mediaId, goal, mode) {
           response.body,
           (event) => {
             if (!isActive()) return
-            attempt = 0
+            if (previousStage && event.stage && previousStage !== event.stage) attempt = 0
+            if (event.stage) previousStage = event.stage
             handleTaskEvent(event)
           },
           controller.signal,
@@ -326,7 +347,14 @@ function startStream(mediaId, goal, mode) {
       await sleep(delay, controller.signal)
     }
     if (isActive()) {
-      finishRunning({ failed: true, text: '事件流多次重连失败，请稍后重新提交' })
+      els.statusMessage.textContent = '连接已中断，后台任务可能仍在执行'
+      setTopStatus('连接已断开')
+      $('reconnect').hidden = false
+      $('reconnect').onclick = () => {
+        $('reconnect').hidden = true
+        startStream(mediaId, goal, mode)
+      }
+      els.backBtn.hidden = false
     }
   }
 
@@ -392,11 +420,17 @@ async function submitAnalysis() {
   try {
     const form = new FormData()
     form.append('url', url)
-    const media = await requestJson('/media/upload-url', { method: 'POST', body: form })
+    const media =
+      importedMedia?.url === url
+        ? importedMedia
+        : await importVideo(requestJson, form, () => version === operationVersion)
     if (version !== operationVersion) return
     const mediaId = media?.id
     if (!mediaId) throw new Error('后端未返回视频 ID，无法提交分析')
 
+    importedMedia = { url, id: mediaId }
+    await store.set({ [TASK_KEY]: { mediaId, url, goal, pending: true } })
+    if (version !== operationVersion) return
     els.statusMessage.textContent = '正在提交分析任务…'
     let mode = els.mode.value || 'AUTO'
     if (mode === 'AUTO') {
@@ -422,8 +456,13 @@ async function submitAnalysis() {
     if (response.ok || response.status === 409) {
       // 202 受理 / 200 已有结果 / 409 同任务进行中，都通过 SSE 拿阶段与终态。
       els.statusMessage.textContent = '任务已提交，正在等待 Agent 流水线…'
-      startStream(mediaId, goal, mode)
+      await store.set({ [TASK_KEY]: { mediaId, url, goal, mode } })
+      if (version === operationVersion) startStream(mediaId, goal, mode)
     } else {
+      if (response.status === 404) {
+        importedMedia = null
+        await forgetTask()
+      }
       showView('ready')
       setBusy(false)
       showNotice(message || '提交失败', true)
@@ -467,6 +506,25 @@ async function handleLogin(event) {
 
 async function init() {
   renderStageList()
+  $('web-home').href = WEB_HOME
+  $('logout').addEventListener('click', async () => {
+    operationVersion++
+    stopStream()
+    const token = await getToken()
+    await clearToken()
+    if (token)
+      void fetch(API_BASE + '/user/logout', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token },
+      }).catch(() => {})
+    setBusy(false)
+    resetRunningView()
+    els.goal.value = ''
+    els.videoUrl.value = ''
+    els.loginPassword.value = ''
+    setTopStatus('')
+    showView('login')
+  })
   onAuthExpired = () => {
     operationVersion += 1
     stopStream()
@@ -479,6 +537,7 @@ async function init() {
   els.grabBtn.addEventListener('click', () => enterReadyView())
   els.submitBtn.addEventListener('click', submitAnalysis)
   els.backBtn.addEventListener('click', () => {
+    void forgetTask()
     operationVersion += 1
     stopStream()
     setBusy(false)
@@ -486,6 +545,23 @@ async function init() {
   })
 
   if (await getToken()) {
+    const task = (await store.get(TASK_KEY))[TASK_KEY]
+    if (task?.mediaId) {
+      sourceVideoUrl = task.url
+      els.videoUrl.value = task.url
+      els.goal.value = task.goal
+      importedMedia = { url: task.url, id: task.mediaId }
+      if (task.pending) {
+        showView('ready')
+        return
+      }
+      els.mode.value = task.mode
+      showView('running')
+      setBusy(true)
+      resetRunningView()
+      startStream(task.mediaId, task.goal, task.mode)
+      return
+    }
     await enterReadyView({ silentPrefill: true })
   } else {
     showView('login')

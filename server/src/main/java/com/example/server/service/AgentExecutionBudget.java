@@ -43,6 +43,18 @@ public final class AgentExecutionBudget {
     }
   }
 
+  public static void propagateCancellation(Throwable e) {
+    for (int i = 0; e != null && i < 16; i++, e = e.getCause()) {
+      if (e instanceof DeadlineExceededException d) throw d;
+      if (e instanceof AgentLoopService.BudgetExceededException b) throw b;
+      if (e instanceof InterruptedException
+          || e instanceof java.util.concurrent.CancellationException
+          || Thread.currentThread().isInterrupted())
+        throw new java.util.concurrent.CancellationException("任务已取消");
+    }
+    remainingMillis();
+  }
+
   @FunctionalInterface
   public interface Scope extends AutoCloseable {
     @Override

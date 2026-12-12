@@ -7,6 +7,26 @@ public class AnalysisTaskMsg implements Serializable {
   public static final String START_ANALYSIS = "START_ANALYSIS";
   public static final String REVISE_ANALYSIS = "REVISE_ANALYSIS";
 
+  private long deadlineEpochMs;
+
+  public long getDeadlineEpochMs() {
+    return deadlineEpochMs;
+  }
+
+  public void setDeadlineEpochMs(long value) {
+    deadlineEpochMs = value;
+  }
+
+  private String runId;
+
+  public String getRunId() {
+    return runId;
+  }
+
+  public void setRunId(String id) {
+    runId = id;
+  }
+
   private Long mediaId;
   private String action;
   private String contentHash;
@@ -71,6 +91,7 @@ public class AnalysisTaskMsg implements Serializable {
     this.mode = mode;
   }
 
+  @com.fasterxml.jackson.annotation.JsonIgnore
   public boolean isRevision() {
     return REVISE_ANALYSIS.equals(action);
   }

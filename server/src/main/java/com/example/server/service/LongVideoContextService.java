@@ -69,6 +69,9 @@ public class LongVideoContextService {
     Map<String, VideoContext.VideoSegment> segments = new LinkedHashMap<>();
     List<Long> requiredTimestamps = critique == null ? List.of() : critique.requiredTimestamps();
     fullContext.segments().stream()
+        .filter(s -> requiredTimestamps.stream().anyMatch(t -> t >= s.startMs() && t < s.endMs()))
+        .forEach(s -> segments.put(segmentKey(s), s));
+    fullContext.segments().stream()
         .filter(
             segment ->
                 requiredTimestamps.stream().anyMatch(timestamp -> nearSegment(timestamp, segment)))
@@ -110,7 +113,24 @@ public class LongVideoContextService {
       int segmentChars =
           segment.transcript().length()
               + segment.ocrTexts().stream().mapToInt(String::length).sum();
-      if (!selected.isEmpty() && usedChars + segmentChars > MAX_CONTEXT_CHARS) continue;
+      if (usedChars + segmentChars > MAX_CONTEXT_CHARS) {
+        if (!selected.isEmpty()) continue;
+        String speech = clip(segment.transcript(), MAX_CONTEXT_CHARS);
+        var ocr = new ArrayList<String>();
+        int left = MAX_CONTEXT_CHARS - speech.length();
+        for (String line : segment.ocrTexts()) {
+          if (left <= 0) break;
+          String cut = clip(line, left);
+          ocr.add(cut);
+          left -= cut.length();
+        }
+        selected.add(
+            new VideoContext.VideoSegment(
+                segment.startMs(), segment.endMs(), speech, ocr, segment.evidenceFrames()));
+        usedChars = MAX_CONTEXT_CHARS - left;
+        telemetry.incrementCurrent("contextSegmentsClipped", 1);
+        break;
+      }
       selected.add(segment);
       usedChars += segmentChars;
     }
@@ -130,6 +150,7 @@ public class LongVideoContextService {
     if (mediaId == null) return chunkingService.build(segments);
     List<VideoChunk> chunks = checkpointService.loadChunks(mediaId);
     if (chunks != null && !chunks.isEmpty()) {
+      retrievalService.repair(mediaId, chunks);
       telemetry.incrementCurrent("chunkCheckpointHits", 1);
       return chunks;
     }
@@ -144,6 +165,7 @@ public class LongVideoContextService {
       // Different goals and evidence searches share the same durable chunks.
       chunks = checkpointService.loadChunks(mediaId);
       if (chunks != null && !chunks.isEmpty()) {
+        retrievalService.repair(mediaId, chunks);
         telemetry.incrementCurrent("chunkCheckpointHits", 1);
         return chunks;
       }
@@ -157,5 +179,11 @@ public class LongVideoContextService {
     } finally {
       if (acquired && lock.isHeldByCurrentThread()) lock.unlock();
     }
+  }
+
+  private String clip(String text, int limit) {
+    int end = Math.min(text.length(), limit);
+    if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) end--;
+    return text.substring(0, end);
   }
 }

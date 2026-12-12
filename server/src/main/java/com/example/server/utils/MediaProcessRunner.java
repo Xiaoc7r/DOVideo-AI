@@ -21,6 +21,7 @@ public class MediaProcessRunner {
   private final Semaphore slots;
   private final String threads;
   private final String ffmpeg;
+  private final String ffprobe;
   private final Set<Process> active = new HashSet<>();
   private volatile boolean closed;
 
@@ -35,6 +36,9 @@ public class MediaProcessRunner {
     this.threads = Integer.toString(threads);
     String executable =
         System.getProperty("os.name").startsWith("Windows") ? "ffmpeg.exe" : "ffmpeg";
+    ffprobe =
+        (ffmpegDir.isBlank() ? "" : ffmpegDir + java.io.File.separator)
+            + executable.replace("ffmpeg", "ffprobe");
     ffmpeg = ffmpegDir.isBlank() ? executable : Path.of(ffmpegDir, executable).toString();
   }
 
@@ -51,7 +55,7 @@ public class MediaProcessRunner {
         logPath == null
             ? ProcessBuilder.Redirect.DISCARD
             : ProcessBuilder.Redirect.to(logPath.toFile()));
-    if (run(builder, timeout) != 0) throw new IllegalStateException("FFmpeg 执行失败");
+    if (run(builder, timeout) != 0) throw new IllegalStateException("FFmpeg 无法处理媒体，请检查源文件和编码");
   }
 
   public int run(ProcessBuilder builder, Duration timeout)
@@ -107,6 +111,44 @@ public class MediaProcessRunner {
       process.waitFor(5, TimeUnit.SECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+    }
+  }
+
+  public record Metadata(long durationMs, boolean hasAudio) {}
+
+  public Metadata probe(String input) throws IOException, InterruptedException {
+    Path path = java.nio.file.Files.createTempFile("dovideo-probe-", ".json");
+    try {
+      ProcessBuilder builder =
+          new ProcessBuilder(
+                  ffprobe,
+                  "-v",
+                  "error",
+                  "-show_entries",
+                  "format=duration:stream=codec_type",
+                  "-of",
+                  "json",
+                  input)
+              .redirectError(ProcessBuilder.Redirect.DISCARD)
+              .redirectOutput(path.toFile());
+      if (run(builder, Duration.ofSeconds(45)) != 0)
+        throw new IllegalArgumentException("视频源损坏或无法读取");
+      var data = com.alibaba.fastjson2.JSON.parseObject(java.nio.file.Files.readString(path));
+      var streams = data.getJSONArray("streams");
+      boolean audio = false, video = false;
+      if (streams != null)
+        for (int i = 0; i < streams.size(); i++) {
+          String type = streams.getJSONObject(i).getString("codec_type");
+          video |= "video".equals(type);
+          audio |= "audio".equals(type);
+        }
+      if (!video) throw new IllegalArgumentException("文件没有视频轨");
+      if (data.getJSONObject("format") == null) throw new IllegalArgumentException("视频时长不可用");
+      double duration = data.getJSONObject("format").getDoubleValue("duration");
+      if (!Double.isFinite(duration) || duration <= 0) throw new IllegalArgumentException("视频时长无效");
+      return new Metadata(Math.max(1, Math.round(duration * 1000)), audio);
+    } finally {
+      java.nio.file.Files.deleteIfExists(path);
     }
   }
 }

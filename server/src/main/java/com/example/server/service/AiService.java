@@ -103,6 +103,7 @@ public class AiService {
     AnalysisMode resolvedMode = mode == null ? AnalysisMode.GENERAL : mode;
     String traceId = telemetry.start(mediaId, userGoal, resolvedMode);
     telemetry.bind(traceId);
+    long analysisStart = System.nanoTime();
     TaskStage currentStage = TaskStage.VIDEO_CONTEXT;
     MediaFile mediaFile = null;
     try {
@@ -112,12 +113,14 @@ public class AiService {
       // 因此这里带 mode 读取,不会误取别的模式已完成的结果。
       AgentState agentState = checkpointService.loadResult(mediaId, userGoal, resolvedMode);
       if (agentState != null && agentState.result() != null) {
-        persistResult(mediaFile, agentState, null);
+        VideoContext saved = checkpointService.loadContext(mediaId);
+        persistResult(mediaFile, agentState, saved == null ? null : saved.transcriptText());
         telemetry.increment(traceId, "checkpointHits", 1);
         return;
       }
 
       VideoContext videoContext = resolveContext(mediaFile, userGoal, traceId, resolvedMode);
+      AgentExecutionBudget.check("媒体处理");
       currentStage = TaskStage.AGENT_LOOP;
       taskEventService.publishAnalysis(
           mediaId,
@@ -157,6 +160,9 @@ public class AiService {
       }
       throw new IllegalStateException("AI analysis failed", e);
     } finally {
+      telemetry.valueCurrent(
+          "analysisWallMs",
+          java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - analysisStart));
       telemetry.flush(traceId);
       telemetry.clear();
     }
@@ -324,10 +330,9 @@ public class AiService {
             VideoContext followUpContext =
                 new VideoContext(context.source(), followUpGoal, context.segments());
             String answer =
-                agentLoopService
-                    .run(mediaId, followUpContext, modeRegistry.of(resolvedMode))
-                    .result()
-                    .toMarkdown();
+                TaskStatus.completed(
+                        agentLoopService.run(null, followUpContext, modeRegistry.of(resolvedMode)))
+                    .result();
             saveFollowUpHistory(historyKey, mediaId, question, answer);
             return answer;
           });
@@ -344,11 +349,16 @@ public class AiService {
     String traceId = telemetry.start(mediaId, query);
     telemetry.bind(traceId);
     long started = System.nanoTime();
-    try {
+    try (var scope = AgentExecutionBudget.open(90000)) {
       VideoContext searchContext = new VideoContext(context.source(), query, context.segments());
       List<VideoEvidenceHit> hits = longVideoContextService.searchEvidence(mediaId, searchContext);
       telemetry.stage(traceId, TaskStage.RETRIEVAL.name(), started, true);
-      return hits;
+      return hits.stream()
+          .map(
+              hit ->
+                  new VideoEvidenceHit(
+                      hit.startMs(), hit.endMs(), hit.source(), hit.snippet(), "", List.of()))
+          .toList();
     } catch (RuntimeException e) {
       telemetry.stage(traceId, TaskStage.RETRIEVAL.name(), started, false);
       throw e;
@@ -406,15 +416,17 @@ public class AiService {
 
     VideoContext sourceContext = checkpointService.loadContext(sourceMediaId);
     if (sourceContext == null) return false;
-    if (!mediaId.equals(sourceMediaId)) {
+    VideoContext local = checkpointService.loadContext(mediaId);
+    if (!mediaId.equals(sourceMediaId) && local == null) {
       checkpointService.saveContext(
           mediaId, reusableContext(mediaFile.getFilePath(), sourceContext));
     }
+    if (state.plan() != null) checkpointService.savePlan(mediaId, state.goal(), mode, state.plan());
     checkpointService.saveResult(
         mediaId,
         new AgentState(state.goal(), state.plan(), state.result(), state.critique(), state.round()),
         mode);
-    persistResult(mediaFile, state, null);
+    persistResult(mediaFile, state, (local == null ? sourceContext : local).transcriptText());
     return true;
   }
 
@@ -455,11 +467,11 @@ public class AiService {
     if (history != null && !history.isEmpty()) {
       sb.append("历史对话：\n");
       for (String item : history) {
-        sb.append(item).append("\n");
+        sb.append(limit(item, 800)).append("\n");
       }
     }
     if (evidenceSummary != null && !evidenceSummary.isBlank()) {
-      sb.append("Function Calling 检索到的证据：\n").append(evidenceSummary).append("\n");
+      sb.append("Function Calling 检索到的证据：\n").append(limit(evidenceSummary, 5000)).append("\n");
     }
     sb.append("当前追问：").append(question);
     return sb.toString();
@@ -478,6 +490,9 @@ public class AiService {
   private void saveFollowUpHistory(String key, Long mediaId, String question, String answer) {
     try {
       String entry = "问：" + question + "\n答：" + answer;
+      String index = "followup:index:" + mediaId;
+      redisTemplate.opsForSet().add(index, key);
+      redisTemplate.expire(index, FOLLOW_UP_HISTORY_TTL.plusDays(1));
       redisTemplate.opsForList().rightPush(key, entry);
       redisTemplate.opsForList().trim(key, -FOLLOW_UP_HISTORY_MAX, -1);
       redisTemplate.expire(key, FOLLOW_UP_HISTORY_TTL);
@@ -545,11 +560,18 @@ public class AiService {
     try {
       JsonNode node = objectMapper.readTree(arguments);
       JsonNode query = node.get("query");
-      return query == null ? "" : query.asText();
+      if (query == null
+          || !query.isTextual()
+          || query.asText().isBlank()
+          || query.asText().length() > 500) throw new IllegalArgumentException("无效检索词");
+      return query.asText().trim();
     } catch (Exception e) {
-      log.warn("解析 searchEvidence 参数失败: {}", arguments, e);
-      return "";
+      throw new IllegalArgumentException("searchEvidence 需要 1 至 500 字的 query", e);
     }
+  }
+
+  private String limit(String value, int max) {
+    return value.length() <= max ? value : value.substring(0, max);
   }
 
   private String formatHits(List<VideoEvidenceHit> hits) {
@@ -569,10 +591,10 @@ public class AiService {
           .append(hit.snippet() == null ? "" : hit.snippet())
           .append("\n");
       if (hit.transcript() != null && !hit.transcript().isBlank()) {
-        sb.append("语音：").append(hit.transcript()).append("\n");
+        sb.append("语音：").append(limit(hit.transcript(), 600)).append("\n");
       }
       if (hit.ocrTexts() != null && !hit.ocrTexts().isEmpty()) {
-        sb.append("OCR：").append(String.join(" ", hit.ocrTexts())).append("\n");
+        sb.append("OCR：").append(limit(String.join(" ", hit.ocrTexts()), 300)).append("\n");
       }
     }
     return sb.toString();

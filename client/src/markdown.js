@@ -34,7 +34,8 @@ export function renderMarkdown(markdown) {
 
   let cleanText = markdown.replace(/<think>[\s\S]*?<\/think>/gi, '')
   if (cleanText.includes('</think>')) cleanText = cleanText.split('</think>').pop()
-  if (!cleanText.trim()) cleanText = markdown
+  cleanText = cleanText.replace(/<think>[\s\S]*$/i, '')
+  if (!cleanText.trim()) return '未生成可显示的正文'
 
   const template = document.createElement('template')
   template.innerHTML = marked.parser(linkTimestampTokens(marked.lexer(cleanText)))

@@ -46,6 +46,7 @@ class VideoAnalysisConsumerTest {
     when(values.increment(anyString())).thenReturn(1L);
     consumer =
         new VideoAnalysisConsumer(
+            mock(com.example.server.service.AnalysisRuns.class),
             ai,
             redisson,
             redis,
@@ -73,29 +74,14 @@ class VideoAnalysisConsumerTest {
             new AnalysisResult("shared", List.of("done"), List.of(), List.of(), List.of()),
             null,
             1);
-    doAnswer(
-            call -> {
-              when(values.get(AnalysisTaskKeys.completed(hash, digest))).thenReturn("6");
-              return null;
-            })
-        .when(contentLock)
-        .lockInterruptibly();
-    when(checkpoints.loadResult(6L, "goal", AnalysisMode.GENERAL)).thenReturn(result);
-    when(ai.reuseResult(7L, 6L, result, AnalysisMode.GENERAL)).thenReturn(true);
-
+    when(contentLock.tryLock(30, java.util.concurrent.TimeUnit.SECONDS)).thenReturn(true);
+    when(values.get(AnalysisTaskKeys.completed(hash, digest))).thenReturn("6");
+    when(checkpoints.loadResult(7L, "goal", AnalysisMode.GENERAL)).thenReturn(result);
     consumer.onMessage(new AnalysisTaskMsg(7L, AnalysisTaskMsg.START_ANALYSIS, hash, "goal"));
-
     var ordered = inOrder(contentLock, ai);
-    ordered.verify(contentLock).lockInterruptibly();
-    ordered.verify(ai).reuseResult(7L, 6L, result, AnalysisMode.GENERAL);
-    verify(ai, never()).asyncAnalyze(anyLong(), anyString(), any());
-    verify(events)
-        .publishAnalysis(
-            eq(7L),
-            eq("goal"),
-            eq(AnalysisMode.GENERAL),
-            argThat(status -> status.state() == TaskStatus.State.COMPLETED),
-            eq(TaskStage.COMPLETED_REUSED));
+    ordered.verify(contentLock).tryLock(30, java.util.concurrent.TimeUnit.SECONDS);
+    ordered.verify(ai).asyncAnalyze(7L, "goal", AnalysisMode.GENERAL);
+    verify(ai, never()).reuseResult(anyLong(), anyLong(), any(), any());
     verify(values).increment(AnalysisTaskKeys.attempts("media-7", digest));
     verify(contentLock).unlock();
     verify(lock).unlock();
@@ -107,7 +93,10 @@ class VideoAnalysisConsumerTest {
     RLock contentLock = mock(RLock.class);
     when(redisson.getLock(AnalysisTaskKeys.lock(hash, AnalysisTaskKeys.goalDigest("goal"))))
         .thenReturn(contentLock);
-    doThrow(new InterruptedException()).when(contentLock).lockInterruptibly();
+    when(media.exists(7L)).thenReturn(true);
+    doThrow(new InterruptedException())
+        .when(contentLock)
+        .tryLock(30, java.util.concurrent.TimeUnit.SECONDS);
     try {
       assertThrows(
           IllegalStateException.class,

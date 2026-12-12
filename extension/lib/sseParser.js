@@ -49,7 +49,7 @@ export function isTerminalTaskEvent(event) {
 }
 
 /** 消费到终态或取消；释放 reader 前取消流，避免结束后仍占用连接。 */
-export async function consumeTaskStream(body, onEvent, signal) {
+export async function consumeTaskStream(body, onEvent, signal, idleMs = 45000) {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   const parser = createSseFrameParser()
@@ -57,7 +57,13 @@ export async function consumeTaskStream(body, onEvent, signal) {
   signal.addEventListener('abort', cancel, { once: true })
   try {
     while (!signal.aborted) {
-      const { value, done } = await reader.read()
+      let timer
+      const { value, done } = await Promise.race([
+        reader.read(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('事件流心跳超时')), idleMs)
+        }),
+      ]).finally(() => clearTimeout(timer))
       if (signal.aborted) return false
       const text = decoder.decode(value, { stream: !done })
       for (const event of parser.events(text)) {

@@ -83,6 +83,7 @@ public class VideoContextService {
     CountDownLatch branchesFinished = new CountDownLatch(2);
     boolean cleanupWorkDir = true;
     try {
+      long durationMs = processes.probe(readableVideoPath).durationMs();
       Files.createDirectories(workDir);
       // 两条分支各跑各的，单路挂掉还能带着另一半信息继续往下走。
       Future<BranchResult<TranscriptSegment>> transcriptFuture =
@@ -103,11 +104,21 @@ public class VideoContextService {
                       traceId,
                       uploadedEvidenceFrames));
       try {
-        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(60);
+        long deadline =
+            System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(
+                    Math.min(
+                        TimeUnit.MINUTES.toMillis(60), AgentExecutionBudget.remainingMillis()));
         BranchResult<TranscriptSegment> transcriptResult = awaitBranch(transcriptFuture, deadline);
         BranchResult<FramePart> frameResult = awaitBranch(frameFuture, deadline);
         return finishContext(
-            videoPath, userGoal, traceId, transcriptResult, frameResult, uploadedEvidenceFrames);
+            videoPath,
+            userGoal,
+            traceId,
+            transcriptResult,
+            frameResult,
+            uploadedEvidenceFrames,
+            durationMs);
       } catch (TimeoutException e) {
         cleanupWorkDir = cancelBranches(branchesFinished, transcriptFuture, frameFuture);
         throw new IllegalStateException("VideoContext 分支处理超过总时间预算", e);
@@ -126,7 +137,16 @@ public class VideoContextService {
       if (cleanupWorkDir) {
         deleteDirectory(workDir);
       } else {
-        log.warn("video_context_workdir_retained path={} reason=branch_still_running", workDir);
+        Thread.startVirtualThread(
+            () -> {
+              try {
+                branchesFinished.await();
+                deleteEvidenceFrames(uploadedEvidenceFrames);
+                deleteDirectory(workDir);
+              } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+              }
+            });
       }
     }
   }
@@ -160,7 +180,10 @@ public class VideoContextService {
       String traceId,
       BranchResult<TranscriptSegment> transcriptResult,
       BranchResult<FramePart> frameResult,
-      List<String> uploadedEvidenceFrames) {
+      List<String> uploadedEvidenceFrames,
+      long durationMs) {
+    if (transcriptResult.error()
+        instanceof SegmentedTranscriptionService.IncompleteTranscript partial) throw partial;
     if (transcriptResult.failed() && frameResult.failed()) {
       IllegalStateException failure =
           new IllegalStateException("ASR 和 OCR 分支均失败", transcriptResult.error());
@@ -177,8 +200,10 @@ public class VideoContextService {
       deleteEvidenceFrames(uploadedEvidenceFrames);
       uploadedEvidenceFrames.clear();
     }
-    List<VideoContext.VideoSegment> segments = merge(transcriptResult.items(), frameResult.items());
-    if (segments.isEmpty()) throw new IllegalStateException("视频未解析出有效语音或画面文字");
+    List<VideoContext.VideoSegment> segments =
+        merge(transcriptResult.items(), frameResult.items(), durationMs);
+    if (segments.stream().noneMatch(s -> !s.transcript().isBlank() || !s.ocrTexts().isEmpty()))
+      throw new IllegalStateException("视频未解析出有效语音或画面文字");
     return new VideoContext(videoPath, userGoal, segments);
   }
 
@@ -268,6 +293,8 @@ public class VideoContextService {
             // 在 ffmpeg 9 上会直接报 "Unrecognized option 'vsync'" 导致抽帧失败。
             "-fps_mode",
             "vfr",
+            "-frames:v",
+            "5000",
             frameDir.resolve("frame_%06d.jpg").toString()),
         timestamps);
 
@@ -285,12 +312,13 @@ public class VideoContextService {
       if (previousHash != null && Long.bitCount(previousHash ^ imageHash) <= 5) {
         continue;
       }
-      previousHash = imageHash;
+
       long timestampMs = i < timestamps.size() ? timestamps.get(i) : i * FALLBACK_FRAME_INTERVAL_MS;
       String ocrText;
       try {
         telemetry.increment(traceId, "ocrCalls", 1);
         ocrText = ocrUtils.recognize(frameFiles.get(i).toFile());
+        if (!ocrText.isBlank()) previousHash = imageHash;
       } catch (RuntimeException e) {
         failedFrames++;
         telemetry.increment(traceId, "ocrFrameFailures", 1);
@@ -301,6 +329,7 @@ public class VideoContextService {
             e);
         continue;
       }
+      if (ocrText.isBlank()) continue;
       String frameUrl;
       try {
         frameUrl =
@@ -316,7 +345,7 @@ public class VideoContextService {
             frameFiles.get(i).getFileName(),
             timestampMs,
             e);
-        frameUrl = videoPath + "#timestampMs=" + timestampMs;
+        frameUrl = "#timestampMs=" + timestampMs;
       }
       result.add(new FramePart(timestampMs, ocrText, frameUrl));
     }
@@ -327,7 +356,7 @@ public class VideoContextService {
   }
 
   private List<VideoContext.VideoSegment> merge(
-      List<TranscriptSegment> transcripts, List<FramePart> frames) {
+      List<TranscriptSegment> transcripts, List<FramePart> frames, long durationMs) {
     Map<Long, SegmentBuilder> windows = new TreeMap<>();
     for (TranscriptSegment transcript : transcripts) {
       long windowStart = windowStart(transcript.startMs());
@@ -341,7 +370,10 @@ public class VideoContextService {
       }
       segment.evidenceFrames.add(frame.frameName());
     }
-    return windows.values().stream().map(SegmentBuilder::build).toList();
+    return windows.values().stream()
+        .filter(s -> s.startMs < durationMs)
+        .map(s -> s.build(durationMs))
+        .toList();
   }
 
   private long windowStart(long timestampMs) {
@@ -390,7 +422,14 @@ public class VideoContextService {
     if (!line.contains("showinfo")) return;
     Matcher matcher = PTS_TIME.matcher(line);
     if (matcher.find()) {
-      timestamps.add((long) (Double.parseDouble(matcher.group(1)) * 1000));
+      var number = Pattern.compile("\\bn:\\s*(\\d+)").matcher(line);
+      if (number.find()) {
+        int n = Integer.parseInt(number.group(1));
+        if (n >= 5000) return;
+        while (timestamps.size() <= n)
+          timestamps.add(timestamps.size() * FALLBACK_FRAME_INTERVAL_MS);
+        timestamps.set(n, (long) (Double.parseDouble(matcher.group(1)) * 1000));
+      }
     }
   }
 
@@ -443,9 +482,13 @@ public class VideoContextService {
       this.startMs = startMs;
     }
 
-    private VideoContext.VideoSegment build() {
+    private VideoContext.VideoSegment build(long durationMs) {
       return new VideoContext.VideoSegment(
-          startMs, startMs + SEGMENT_MS, String.join("\n", transcripts), ocrTexts, evidenceFrames);
+          startMs,
+          Math.min(durationMs, startMs + SEGMENT_MS),
+          String.join("\n", transcripts),
+          ocrTexts,
+          evidenceFrames);
     }
   }
 }

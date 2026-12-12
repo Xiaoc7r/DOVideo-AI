@@ -130,3 +130,14 @@ test('withTimestamp 覆盖已有的 t 参数而非追加', () => {
 test('withTimestamp 无法解析时返回 null', () => {
   assert.equal(withTimestamp('随便一段文字', 30), null)
 })
+
+test('invalid video identities cannot be prefilled', () => {
+  for (const url of [
+    'https://www.bilibili.com/video/',
+    'https://www.bilibili.com/video/BVabc?p=0',
+    'https://youtube.com/shorts/abc/foo',
+  ]) {
+    assert.equal(parseVideoUrl(url).ok, false)
+    assert.equal(videoKey(url), null)
+  }
+})

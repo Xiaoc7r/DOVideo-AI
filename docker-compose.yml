@@ -1,6 +1,6 @@
 services:
   mysql:
-    image: mysql:8.0
+    image: mysql:8.0.43
     ports:
       - "127.0.0.1:3307:3306"
     environment:
@@ -20,7 +20,7 @@ services:
       start_period: 20s
 
   redis:
-    image: redis:7.4-alpine
+    image: redis:7.4.7-alpine
     ports:
       - "127.0.0.1:6379:6379"
     environment:
@@ -35,11 +35,12 @@ services:
       retries: 20
 
   qdrant:
+    profiles: ["vector"]
     image: qdrant/qdrant:v1.18.2
     ports:
       - "127.0.0.1:6333:6333"
     environment:
-      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?QDRANT_API_KEY is required}
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
     volumes:
       - ./qdrant/data:/qdrant/storage
 

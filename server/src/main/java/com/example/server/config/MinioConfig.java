@@ -25,7 +25,13 @@ public class MinioConfig {
       MinioClient client =
           MinioClient.builder().endpoint(endpoint).credentials(accessKey, secretKey).build();
       if (!client.bucketExists(BucketExistsArgs.builder().bucket(bucketName).build())) {
-        client.makeBucket(MakeBucketArgs.builder().bucket(bucketName).build());
+        try {
+          client.makeBucket(MakeBucketArgs.builder().bucket(bucketName).build());
+        } catch (io.minio.errors.ErrorResponseException e) {
+          if (!"BucketAlreadyOwnedByYou".equals(e.errorResponse().code())
+              || !client.bucketExists(BucketExistsArgs.builder().bucket(bucketName).build()))
+            throw e;
+        }
         log.info("minio_bucket_created bucket={}", bucketName);
       }
       // 媒体一律通过短时效预签名地址访问（见 MinioUtils.readableSource，默认 1 小时有效），

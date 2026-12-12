@@ -1,5 +1,5 @@
-import { computed, ref } from 'vue'
-import { apiRequest, captureAuthSession } from './api.js'
+import { computed, ref, watch } from 'vue'
+import { API_BASE, apiRequest, captureAuthSession } from './api.js'
 import { DEMO_EVALUATION, DEMO_ITEM, DEMO_PLAN, DEMO_RESULT, DEMO_TRACE } from './demoData.js'
 import { renderMarkdown } from './markdown.js'
 
@@ -85,6 +85,16 @@ export function useAnalysisWorkspace({
 }) {
   const sidebar = ref(createSidebarState())
   let evidenceRequestVersion = 0
+  watch(
+    () => sidebar.value.evidenceQuery,
+    () => {
+      evidenceRequestVersion++
+      sidebar.value.evidenceResults = []
+      sidebar.value.evidenceError = ''
+      sidebar.value.evidenceLoading = false
+    },
+    { flush: 'sync' },
+  )
   let historyRequestVersion = 0
   let metadataRequestVersion = 0
   // Keep a generation for view reuse: the same video/goal can be opened twice
@@ -202,18 +212,18 @@ export function useAnalysisWorkspace({
       ) &&
       (type !== 'ai' || sidebar.value.mode === 'result')
     const taskLabel = type === 'ai' ? 'AI 分析' : '文字提取'
-    const finish = async (result, failed = false, signal) => {
+    const finish = async (result, failed = false, signal, previous) => {
       if (!isCurrentSession() || signal?.aborted) return
       const watching = sidebar.value.visible && isCurrentTask()
       if (watching) {
-        sidebar.value.content = failed ? '' : result
+        sidebar.value.content = failed ? previous || sidebar.value.content : result
         sidebar.value.loading = false
         sidebar.value.statusMessage = ''
         sidebar.value.streamOffline = false
         sidebar.value.streamRetry = 0
         sidebar.value.error = failed ? result : ''
-        if (failed && type === 'ai') sidebar.value.mode = 'compose'
-        if (type === 'ai' && !failed) await refreshAgentMeta(id, goal, true, resolvedMode)
+        if (failed && !sidebar.value.content && type === 'ai') sidebar.value.mode = 'compose'
+        if (type === 'ai' && !failed) void refreshAgentMeta(id, goal, true, resolvedMode)
       }
       if (!isCurrentSession() || signal?.aborted) return
       // 用户可能已经关掉面板去看别的视频，带上文件名才知道是哪个任务结束了。
@@ -252,15 +262,20 @@ export function useAnalysisWorkspace({
             sidebar.value.statusMessage = status.message
           }
         }
-        if (type === 'ai' && status.stage && status.state !== 'COMPLETED' && isCurrentTask()) {
-          await refreshAgentMeta(id, goal, false, resolvedMode)
+        if (
+          type === 'ai' &&
+          status.stage === 'PLAN_COMPLETED' &&
+          status.state === 'PROCESSING' &&
+          isCurrentTask()
+        ) {
+          void refreshAgentMeta(id, goal, false, resolvedMode)
         }
         if (!isCurrentSession() || signal?.aborted) return
         if (status.state === 'COMPLETED') {
-          await refreshMediaList()
           await finish(status.result || (type === 'ai' ? '分析完成' : ''), false, signal)
+          if (isCurrentSession()) void refreshMediaList()
         } else if (status.state === 'FAILED') {
-          await finish(status.message || '任务执行失败', true, signal)
+          await finish(status.message || '任务执行失败', true, signal, status.result)
         }
       },
       (error, attempt, terminal = false) => {
@@ -441,6 +456,10 @@ export function useAnalysisWorkspace({
         startTaskStream(item.id, 'ai', goal, analysisMode)
         await refreshAgentMeta(item.id, goal, false, analysisMode)
       } else if (status.state === 'FAILED') {
+        if (status.result) {
+          sidebar.value.mode = 'result'
+          sidebar.value.content = status.result
+        }
         sidebar.value.error = status.message || '上次分析未完成，可以重新提交'
       }
     } catch (error) {
@@ -624,7 +643,6 @@ export function useAnalysisWorkspace({
       if (isCurrent() && isCurrentWorkspace(mediaId, 'ai', goal, analysisMode)) {
         sidebar.value.plan = { ...sidebar.value.plan, tasks }
         cancelPlanEdit()
-        sidebar.value.content = ''
         metadataRequestVersion += 1
         sidebar.value.trace = null
         sidebar.value.evaluation = null
@@ -657,7 +675,7 @@ export function useAnalysisWorkspace({
       return
     if (demoMode) {
       sidebar.value.content += `\n\n## 追问\n${question}\n\n根据 08:42 的讲解，迭代写法使用显式栈保存待访问节点，时间复杂度仍为 O(n)，额外空间复杂度为 O(h)。`
-      sidebar.value.followUp = ''
+      if (sidebar.value.followUp.trim() === question) sidebar.value.followUp = ''
       onAnswerAppended()
       return
     }
@@ -667,18 +685,17 @@ export function useAnalysisWorkspace({
     const analysisMode = sidebar.value.analysisMode || 'GENERAL'
     sidebar.value.followUpLoading = true
     try {
-      const params = new URLSearchParams({
-        id: String(mediaId),
-        question,
-        goal,
-        mode: analysisMode,
+      const response = await apiRequest('/analysis/follow-up', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: mediaId, question, goal, mode: analysisMode }),
+        timeoutMs: 120000,
       })
-      const response = await apiRequest(`/analysis/follow-up?${params}`, { method: 'POST' })
       const answer = await response.text()
       if (!response.ok) throw new Error(answer || '追问失败')
       if (isCurrent() && isCurrentWorkspace(mediaId, 'ai', goal, analysisMode)) {
         sidebar.value.content += `\n\n## 追问\n${question}\n\n${answer}`
-        sidebar.value.followUp = ''
+        if (sidebar.value.followUp.trim() === question) sidebar.value.followUp = ''
         // 答案追加在长文末尾，主动带用户滚过去，否则会以为“点了没反应”。
         onAnswerAppended()
       }
@@ -862,8 +879,19 @@ function formatDuration(value) {
   return `${(milliseconds / 1000).toFixed(milliseconds < 10_000 ? 1 : 0)} 秒`
 }
 
+function draftOwner() {
+  try {
+    return (
+      encodeURIComponent(API_BASE) +
+      ':' +
+      (JSON.parse(localStorage.getItem('user') || '{}')?.id || 'guest')
+    )
+  } catch {
+    return 'guest'
+  }
+}
 function goalDraftKey(mediaId) {
-  return `dovideo:goal:${mediaId}`
+  return `dovideo:goal:${draftOwner()}:${mediaId}`
 }
 
 function loadGoalDraft(mediaId) {
@@ -884,7 +912,7 @@ function saveGoalDraft(mediaId, goal) {
 }
 
 function modeDraftKey(mediaId) {
-  return `dovideo:mode:${mediaId}`
+  return `dovideo:mode:${draftOwner()}:${mediaId}`
 }
 
 function loadModeDraft(mediaId) {

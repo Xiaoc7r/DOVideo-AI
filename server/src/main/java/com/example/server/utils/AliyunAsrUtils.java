@@ -27,6 +27,7 @@ public class AliyunAsrUtils {
   private final String model;
   private final OkHttpClient client =
       new OkHttpClient.Builder()
+          .callTimeout(180, TimeUnit.SECONDS)
           .connectTimeout(30, TimeUnit.SECONDS)
           .readTimeout(3, TimeUnit.MINUTES)
           .writeTimeout(3, TimeUnit.MINUTES)
@@ -50,9 +51,12 @@ public class AliyunAsrUtils {
     if (!file.isFile()) throw new IllegalStateException("ASR audio file does not exist");
 
     Exception lastError = null;
+    long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(4);
     for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       try {
-        String text = execute(file);
+        if (Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline)
+          throw new IllegalStateException("ASR 已中断或超时");
+        String text = execute(file, deadline);
         if (text == null || text.isBlank()) throw new IllegalStateException("ASR 返回空文本");
         return text.trim();
       } catch (IOException e) {
@@ -64,7 +68,7 @@ public class AliyunAsrUtils {
     throw new IllegalStateException("ASR 调用失败，已达到最大重试次数", lastError);
   }
 
-  private String execute(File file) throws IOException {
+  private String execute(File file, long deadline) throws IOException {
     RequestBody requestBody =
         new MultipartBody.Builder()
             .setType(MultipartBody.FORM)
@@ -81,7 +85,9 @@ public class AliyunAsrUtils {
             .post(requestBody)
             .build();
 
-    try (Response response = client.newCall(request).execute()) {
+    var call = client.newCall(request);
+    call.timeout().deadlineNanoTime(deadline);
+    try (Response response = call.execute()) {
       String body = response.body() == null ? "" : response.body().string();
       if (response.isSuccessful()) {
         JSONObject json = JSON.parseObject(body);

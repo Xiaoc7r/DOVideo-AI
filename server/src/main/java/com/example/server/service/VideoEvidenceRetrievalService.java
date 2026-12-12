@@ -42,7 +42,11 @@ public class VideoEvidenceRetrievalService {
   }
 
   public List<VideoEvidenceHit> search(Long mediaId, String query, List<VideoChunk> chunks) {
-    return rank(mediaId, query, chunks).stream().limit(MAX_USER_HITS).map(this::toHit).toList();
+    return rank(mediaId, query, chunks).stream()
+        .filter(s -> s.score() > 0.05 || s.transcriptScore() > 0 || s.visualScore() > 0)
+        .limit(MAX_USER_HITS)
+        .map(this::toHit)
+        .toList();
   }
 
   private List<ScoredSegment> rank(Long mediaId, String goal, List<VideoChunk> chunks) {
@@ -73,11 +77,21 @@ public class VideoEvidenceRetrievalService {
         .toList();
   }
 
+  private final java.util.Set<Long> missing = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+  public void repair(Long mediaId, List<VideoChunk> chunks) {
+    if (missing.remove(mediaId)) index(mediaId, chunks);
+  }
+
   public void index(Long mediaId, List<VideoChunk> chunks) {
     try {
-      vectorStore.upsert(mediaId, chunks);
-      telemetry.incrementCurrent("vectorStoreWrites", chunks.size());
+      int written = vectorStore.upsert(mediaId, chunks);
+      missing.remove(mediaId);
+      telemetry.incrementCurrent("vectorStoreWrites", written);
+      telemetry.incrementCurrent("vectorStoreSkipped", chunks.size() - written);
     } catch (RuntimeException e) {
+      if (missing.size() < 10000) missing.add(mediaId);
+      AgentExecutionBudget.propagateCancellation(e);
       // 向量库挂了仍可走内存向量和关键词，别让检索基础设施拖垮分析主链路。
       telemetry.incrementCurrent("vectorStoreFallbacks", 1);
     }
@@ -104,6 +118,7 @@ public class VideoEvidenceRetrievalService {
           .search(mediaId, queryEmbedding, TOP_K * 2)
           .forEach(hit -> scores.put(hit.startMs() + ":" + hit.endMs(), hit.score()));
     } catch (RuntimeException e) {
+      AgentExecutionBudget.propagateCancellation(e);
       telemetry.incrementCurrent("vectorStoreFallbacks", 1);
     }
     return scores;
@@ -148,7 +163,7 @@ public class VideoEvidenceRetrievalService {
         chunk.segmentSummary(),
         String.join(" ", chunk.keywords()),
         chunk.rawSegments().stream()
-            .map(VideoContext.VideoSegment::transcript)
+            .map(s -> s.transcript() + " " + String.join(" ", s.ocrTexts()))
             .collect(java.util.stream.Collectors.joining(" ")));
   }
 
@@ -194,6 +209,7 @@ public class VideoEvidenceRetrievalService {
       VideoRetrievalIntent intent = deepSeekUtils.planRetrieval(goal);
       if (!intent.semanticQuery().isBlank()) return intent;
     } catch (RuntimeException e) {
+      AgentExecutionBudget.propagateCancellation(e);
       telemetry.incrementCurrent("retrievalIntentFallbacks", 1);
     }
     return new VideoRetrievalIntent(goal, fallbackTerms(goal), fallbackTerms(goal));
@@ -203,6 +219,7 @@ public class VideoEvidenceRetrievalService {
     try {
       return embeddingUtils.embed(text);
     } catch (RuntimeException e) {
+      AgentExecutionBudget.propagateCancellation(e);
       telemetry.incrementCurrent("embeddingFallbacks", 1);
       return List.of();
     }
@@ -221,7 +238,14 @@ public class VideoEvidenceRetrievalService {
             .distinct()
             .limit(8)
             .toList();
-    return terms.isEmpty() ? List.of(query.trim()) : terms;
+    var words = new java.util.LinkedHashSet<String>(terms);
+    var matcher = java.util.regex.Pattern.compile("[\\p{IsHan}]{2,}").matcher(query);
+    while (matcher.find() && words.size() < 16) {
+      String phrase = matcher.group();
+      for (int i = 0; i + 2 <= phrase.length() && words.size() < 16; i++)
+        words.add(phrase.substring(i, i + 2));
+    }
+    return words.isEmpty() ? List.of(query.trim()) : List.copyOf(words);
   }
 
   private String normalize(String value) {

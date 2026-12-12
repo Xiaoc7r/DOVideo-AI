@@ -45,7 +45,10 @@ public class MediaService {
   private static final Set<String> VIDEO_SUFFIXES =
       Set.of(".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v");
 
+  private final MediaCleanup cleanup;
+
   public MediaService(
+      MediaCleanup cleanup,
       MediaFileMapper mediaFileMapper,
       StringRedisTemplate redisTemplate,
       MinioUtils minioUtils,
@@ -54,6 +57,7 @@ public class MediaService {
       AgentTelemetry telemetry,
       QdrantVectorStore vectorStore,
       VideoContextService videoContextService) {
+    this.cleanup = cleanup;
     this.mediaFileMapper = mediaFileMapper;
     this.redisTemplate = redisTemplate;
     this.minioUtils = minioUtils;
@@ -150,19 +154,20 @@ public class MediaService {
     return persisted;
   }
 
+  @org.springframework.transaction.annotation.Transactional
   public void deleteOwnedMedia(Long mediaId, Long userId) {
     MediaFile mediaFile = requireOwnedMedia(mediaId, userId);
-    mediaFileMapper.deleteById(mediaId);
-    if (mediaFile.getFilePath() != null && mediaFile.getFilePath().startsWith("http")) {
-      try {
-        minioUtils.removeFile(mediaFile.getFilePath());
-      } catch (RuntimeException e) {
-        log.warn(
-            "media_object_cleanup_failed mediaId={} path={}", mediaId, mediaFile.getFilePath(), e);
-      }
-    }
-    purgeRuntimeArtifacts(mediaId);
-    invalidateUserList(userId);
+    if (mediaFileMapper.deleteById(mediaId) != 1) return;
+    cleanup.enqueue(mediaId, mediaFile.getFilePath(), checkpointService.loadContext(mediaId));
+    org.springframework.transaction.support.TransactionSynchronizationManager
+        .registerSynchronization(
+            new org.springframework.transaction.support.TransactionSynchronization() {
+              @Override
+              public void afterCommit() {
+                purgeRuntimeArtifacts(mediaId);
+                invalidateUserList(userId);
+              }
+            });
   }
 
   public boolean exists(Long mediaId) {
@@ -304,5 +309,18 @@ public class MediaService {
       originalError.addSuppressed(cleanupError);
       log.warn("uploaded_object_rollback_failed path={}", fileUrl, cleanupError);
     }
+  }
+
+  public List<MediaFile> page(Long userId, Long before, int limit, String query) {
+    if (limit < 1 || limit > 100 || query.length() > 255)
+      throw new IllegalArgumentException("分页参数无效");
+    return mediaFileMapper.selectList(
+        new QueryWrapper<MediaFile>()
+            .select("id", "filename", "status", "cover_url", "upload_time")
+            .eq("user_id", userId)
+            .lt(before != null, "id", before)
+            .apply(!query.isBlank(), "LOCATE({0},filename)>0", query.trim())
+            .orderByDesc("id")
+            .last("LIMIT " + limit));
   }
 }

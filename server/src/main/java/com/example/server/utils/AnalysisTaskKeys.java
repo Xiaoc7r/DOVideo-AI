@@ -25,13 +25,17 @@ public final class AnalysisTaskKeys {
     if (goal == null || goal.isBlank()) {
       throw new IllegalArgumentException("analysis goal is required");
     }
-    return sha256(goal.trim());
+    // Escape reserved prefixes only, preserving unambiguous historical keys.
+    String value = goal.trim();
+    if (value.contains("␟") || value.startsWith("v2:"))
+      return sha256("v2:GENERAL:" + value.length() + ":" + value);
+    return sha256(value);
   }
 
   /**
    * 模式感知的目标摘要:任务身份 = (媒体记录, 目标, 模式),结果复用范围 = (内容, 目标, 模式)。
    *
-   * <p>GENERAL 直接委托 {@link #goalDigest(String)},摘要逐字节不变,与引入模式前的既有缓存/键
+   * <p>GENERAL 直接委托 {@link #goalDigest(String)},除保留前缀和分隔符外摘要不变,与引入模式前的既有缓存/键
    * 完全兼容;其余模式把模式名并入摘要,使"同一目标文本、不同模式"落在不同的 checkpoint / 去重 / 状态键上,互不污染。null 模式按 GENERAL
    * 处理,保证历史消息与遗漏调用安全降级。
    */
@@ -42,7 +46,7 @@ public final class AnalysisTaskKeys {
     if (goal == null || goal.isBlank()) {
       throw new IllegalArgumentException("analysis goal is required");
     }
-    // U+241F 是不可见的单元分隔符,避免"模式名+目标"与某个真实目标文本发生摘要碰撞。
+    // GENERAL escapes this namespace, including literal separators.
     return sha256(mode.name() + '␟' + goal.trim());
   }
 

@@ -53,6 +53,7 @@ public record AnalysisResult(
                 .append(item.source())
                 .append("：")
                 .append(item.content())
+                .append(item.claim().isBlank() ? "" : "（对应结论：" + item.claim() + "）")
                 .append('\n'));
     result.append("\n## 建议\n");
     suggestions.forEach(item -> result.append("- ").append(item).append('\n'));
