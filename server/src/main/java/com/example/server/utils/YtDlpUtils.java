@@ -45,7 +45,8 @@ public class YtDlpUtils {
 
   public File downloadVideo(String url) throws Exception {
     validatePublicHttpUrl(url);
-    Path outputPath = Path.of(System.getProperty("java.io.tmpdir"), UUID.randomUUID() + ".mp4");
+    Path directory = Files.createTempDirectory("dovideo-download-");
+    Path outputPath = directory.resolve("source.mp4");
     Path logPath = Files.createTempFile("yt-dlp-", ".log");
     List<String> command = new ArrayList<>();
     command.add(ytDlpPath);
@@ -90,20 +91,36 @@ public class YtDlpUtils {
       ProcessBuilder process =
           new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(logPath.toFile());
       if (processes.run(process, Duration.ofMinutes(30)) != 0 || !Files.isRegularFile(outputPath)) {
-        String logs = Files.readString(logPath);
+        StringBuilder tail = new StringBuilder();
+        try (var lines = Files.lines(logPath)) {
+          lines
+              .filter(l -> !DOWNLOAD_PROGRESS.matcher(l.trim()).find())
+              .forEach(
+                  line -> {
+                    tail.append(line).append((char) 10);
+                    if (tail.length() > 4000) tail.delete(0, tail.length() - 4000);
+                  });
+        }
+        String logs = tail.toString();
         throw new IllegalStateException("yt-dlp 下载失败: " + recentLogs(logs));
       }
       log.info(
           "url_video_downloaded host={} bytes={}",
           URI.create(url).getHost(),
           Files.size(outputPath));
-      return outputPath.toFile();
+      Path result = directory.resolveSibling(UUID.randomUUID() + ".mp4");
+      Files.move(outputPath, result);
+      return result.toFile();
     } catch (Exception e) {
       if (e instanceof InterruptedException) Thread.currentThread().interrupt();
       Files.deleteIfExists(outputPath);
       throw e;
     } finally {
       Files.deleteIfExists(logPath);
+      try (var paths = Files.walk(directory)) {
+        for (Path p : paths.sorted(java.util.Comparator.reverseOrder()).toList())
+          Files.deleteIfExists(p);
+      }
     }
   }
 

@@ -146,3 +146,62 @@ test('a terminal event is delivered before a malformed frame in the same transpo
   assert.equal(terminal, true)
   assert.deepEqual(received, [{ state: 'COMPLETED' }])
 })
+
+import { readFileSync } from 'node:fs'
+test('shared task protocol handles UTF-8, heartbeat, CRLF and every byte boundary', async () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL('../../test-fixtures/task-events.json', import.meta.url), 'utf8'),
+  )
+  const bytes = new TextEncoder().encode(
+    ': keep-alive\r\n\r\n' + fixture.map((e) => 'data: ' + JSON.stringify(e) + '\r\n\r\n').join(''),
+  )
+  for (let i = 1; i < bytes.length; i++) {
+    const stream = new ReadableStream({
+      start(c) {
+        c.enqueue(bytes.slice(0, i))
+        c.enqueue(bytes.slice(i))
+        c.close()
+      },
+    })
+    const events = []
+    assert.equal(
+      await consumeTaskStream(stream, (e) => events.push(e), new AbortController().signal),
+      true,
+    )
+    assert.deepEqual(events, fixture)
+  }
+})
+
+test('silent stream is cancelled on idle timeout', async () => {
+  let cancelled = false
+  const body = new ReadableStream({
+    cancel() {
+      cancelled = true
+    },
+  })
+  await assert.rejects(
+    consumeTaskStream(body, () => {}, new AbortController().signal, 15),
+    /心跳超时/,
+  )
+  assert.equal(cancelled, true)
+})
+
+test('stale terminal delivery cannot close a newer run', async () => {
+  const received = []
+  const stream = new ReadableStream({
+    start(c) {
+      for (const event of [
+        { sequence: 7, runId: 'new', state: 'PROCESSING' },
+        { sequence: 6, runId: 'old', state: 'COMPLETED' },
+        { sequence: 8, runId: 'new', state: 'COMPLETED' },
+      ])
+        c.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n'))
+      c.close()
+    },
+  })
+  assert.equal(
+    await consumeTaskStream(stream, (e) => received.push(e.sequence), new AbortController().signal),
+    true,
+  )
+  assert.deepEqual(received, [7, 8])
+})

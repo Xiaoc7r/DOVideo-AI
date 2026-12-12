@@ -1,5 +1,6 @@
 {
   "manifest_version": 3,
+  "homepage_url": "http://localhost:5173/",
   "name": "DoVideoAI",
   "version": "0.1.0",
   "description": "把当前页视频链接一键提交给 DoVideoAI Video Agent 分析",

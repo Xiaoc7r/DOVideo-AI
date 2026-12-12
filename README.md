@@ -25,30 +25,6 @@
 
 ---
 
-## 赞助
-
-<p align="center">
-  <a href="https://www.infistar.cc/register?aff=NQ47XGQE&amp;ref_source=link">
-    <img src="docs/images/infistar-dovideo-ai.png" width="100%" alt="DOVideo-AI × Infistar 无限星河AI">
-  </a>
-</p>
-
-**DOVideo-AI × Infistar 无限星河AI｜Claude、GPT、Gemini、Grok、DeepSeek 等全家桶，一个 Key，官方价的零头**
-
-> 以下文案由赞助方 Infistar 提供。通过专属链接注册可能为项目带来推广分成。
-
-- 💥 **低至官方 0.1 折，省 99%**：同样的模型，只花官方价的零头
-- ✅ **官方渠道，100% 官方纯血模型**：不降智、不掺水，每个模型都能验真
-- ⚡ **上千线路安全冗余自动切换**：一条线出问题马上换下一条，不再总是报错
-- 🧩 **200+ 个模型、16 个品牌**：文本、图片、视频一个 Key 全搞定
-- 🏆 **100+ 顶级开源项目都在推荐**，最高 10 万+ star
-- 🎯 **长视频语音识别、关键帧提取与多模态检索推理**，一个 Key 稳定调用主流模型与 Embedding
-- 🎁 **DOVideo-AI用户专属**：通过[专属链接](https://www.infistar.cc/register?aff=NQ47XGQE&ref_source=link)注册直接送 ¥5
-
-项目内可选的 Infistar Profile 用于推理和 Embedding，语音转写使用原有配置。详见 [Infistar 模型接入](docs/infistar.md)。
-
----
-
 ## 项目预览
 
 <p align="center">
@@ -188,6 +164,32 @@ sequenceDiagram
 | 视频与 AI | FFmpeg、Tesseract、LangChain4j、DeepSeek、TeleSpeechASR、BGE-M3 | 音视频处理、多模态解析、Agent 推理与 Embedding |
 | 部署 | Docker Compose | 本地中间件编排 |
 
+---
+
+## 赞助
+
+<p align="center">
+  <a href="https://www.infistar.cc/register?aff=NQ47XGQE&amp;ref_source=link">
+    <img src="docs/images/infistar-dovideo-ai.png" width="100%" alt="DOVideo-AI × Infistar 无限星河AI">
+  </a>
+</p>
+
+**DOVideo-AI × Infistar 无限星河AI｜Claude、GPT、Gemini、Grok、DeepSeek 等全家桶，一个 Key，官方价的零头**
+
+> 以下文案由赞助方 Infistar 提供。通过专属链接注册可能为项目带来推广分成。
+
+- 💥 **低至官方 0.1 折，省 99%**：同样的模型，只花官方价的零头
+- ✅ **官方渠道，100% 官方纯血模型**：不降智、不掺水，每个模型都能验真
+- ⚡ **上千线路安全冗余自动切换**：一条线出问题马上换下一条，不再总是报错
+- 🧩 **200+ 个模型、16 个品牌**：文本、图片、视频一个 Key 全搞定
+- 🏆 **100+ 顶级开源项目都在推荐**，最高 10 万+ star
+- 🎯 **长视频语音识别、关键帧提取与多模态检索推理**，一个 Key 稳定调用主流模型与 Embedding
+- 🎁 **DOVideo-AI用户专属**：通过[专属链接](https://www.infistar.cc/register?aff=NQ47XGQE&ref_source=link)注册直接送 ¥5
+
+项目内可选的 Infistar Profile 用于推理和 Embedding，语音转写使用原有配置。详见 [Infistar 模型接入](docs/infistar.md)。
+
+---
+
 ## 本地运行
 
 ### 环境要求
@@ -195,9 +197,9 @@ sequenceDiagram
 | 组件 | 要求 | 说明 |
 | :--- | :--- | :--- |
 | JDK | 21 | 后端运行环境 |
-| Node.js | 22 | Vue 与 Vite 构建环境 |
+| Node.js | 22.12+ | Vue 与 Vite 构建环境 |
 | Docker | Compose v2 | 启动 MySQL、Redis、MinIO、Qdrant 与 RocketMQ |
-| FFmpeg | 可在终端调用 | 音频切分与关键帧抽取 |
+| FFmpeg | `ffmpeg` 和 `ffprobe` 均可调用 | 音频切分与关键帧抽取 |
 | Tesseract | 安装 `chi_sim` 与 `eng` | 中英文关键帧 OCR |
 | yt-dlp | 可选 | 仅解析在线视频链接时需要 |
 
@@ -231,7 +233,11 @@ cp .env.example .env
 
 脚本会检查本机命令与版本、校验 Compose 配置，并等待 MySQL、Redis、MinIO、Qdrant 和 RocketMQ 启动。中间件与后端默认只监听 `127.0.0.1`，不会直接暴露到局域网；远程部署时再显式修改 `SERVER_ADDRESS` 并配置反向代理。
 
+设置 `QDRANT_ENABLED=false` 可以跳过向量服务。手工运行 Compose 时，启用向量服务需设置 `QDRANT_API_KEY` 并指定 `--profile vector`。停止时使用相同的 profile。
+
 ### 3. 启动后端
+
+升级前备份数据库。空库直接执行 Flyway，已纳管的数据库保留 V1 至 V3 校验和。仅首次接管已确认兼容且没有迁移历史的旧库时，临时启用 `FLYWAY_BASELINE_ON_MIGRATE=true`，迁移后恢复默认值。新版新增 V4 至 V6，升级步骤和接口变化见[审查处理记录](docs/review-2026-12-12.md)。
 
 ```bash
 set -a
@@ -279,7 +285,7 @@ npm run dev
 停止本地中间件：
 
 ```bash
-docker compose --env-file .env down
+docker compose --env-file .env --profile vector down
 ```
 
 该命令不会删除 `mysql/data`、`redis/data`、`minio/data`、`qdrant/data` 或 RocketMQ 命名卷。需要完全重置时请先备份，再使用 `docker compose --env-file .env down --volumes` 并手动清理这些数据目录。

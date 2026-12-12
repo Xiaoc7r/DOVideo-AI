@@ -49,7 +49,7 @@ test('401 during import or automatic routing keeps the login view and stops subm
         local: {
           get: async () => ({ authToken: token }),
           set: async (values) => {
-            token = values.authToken
+            if ('authToken' in values) token = values.authToken
           },
           remove: async () => {
             token = null

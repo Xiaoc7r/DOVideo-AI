@@ -138,3 +138,29 @@ test('cancelling while merging is reported as cancellation and retains progress'
   )
   assert.equal(hasUploadProgress(file, 7), true)
 })
+
+test('same file metadata with new bytes starts a separate upload after lost acknowledgement', async () => {
+  let writes = 0,
+    server,
+    first = true
+  globalThis.fetch = async (url, opt) => {
+    if (url.includes('init-upload')) return Response.json('receipt-' + writes)
+    if (url.includes('upload-chunk')) {
+      server = await opt.body.get('file').text()
+      writes++
+      return Response.json(true)
+    }
+    if (url.includes('upload-status')) return Response.json([0])
+    if (url.includes('complete-upload')) {
+      if (first) {
+        first = false
+        throw new Error('lost')
+      }
+      return Response.json({ bytes: server })
+    }
+  }
+  const same = (data) => new File([data], 'sample.mp4', { lastModified: 10 })
+  await assert.rejects(uploadVideoInChunks(same('AAA'), () => {}, null, 7))
+  assert.equal((await uploadVideoInChunks(same('BBB'), () => {}, null, 7)).bytes, 'BBB')
+  assert.equal(writes, 2)
+})

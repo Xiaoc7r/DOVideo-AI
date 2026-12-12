@@ -7,7 +7,6 @@ import com.example.server.dto.AgentState;
 import com.example.server.dto.AnalysisMode;
 import com.example.server.dto.RouteDecision;
 import com.example.server.dto.RouteRequest;
-import com.example.server.dto.TaskEvent;
 import com.example.server.dto.TaskStatus;
 import com.example.server.dto.VideoEvidenceHit;
 import com.example.server.entity.MediaFile;
@@ -113,7 +112,16 @@ public class AnalysisController {
         dispatchService.submit(mediaFile, normalizedGoal, null, analysisMode));
   }
 
-  @PostMapping("/follow-up")
+  public record Question(Long id, String question, String goal, String mode) {}
+
+  @PostMapping(value = "/follow-up", consumes = MediaType.APPLICATION_JSON_VALUE)
+  public CompletableFuture<Result<String>> ask(
+      @RequestBody Question q, @RequestAttribute(AuthService.REQUEST_USER_ID) Long user) {
+    if (q.id() == null) throw new IllegalArgumentException("缺少媒体 ID");
+    return followUp(q.id(), q.question(), q.goal(), q.mode(), user);
+  }
+
+  @PostMapping(value = "/follow-up", params = "question")
   public CompletableFuture<Result<String>> followUp(
       @RequestParam Long id,
       @RequestParam String question,
@@ -122,10 +130,10 @@ public class AnalysisController {
       @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
     String normalizedQuestion = normalizeText(question, "追问内容");
     String normalizedGoal = goal == null || goal.isBlank() ? null : normalizeText(goal, "原始分析目标");
+    AnalysisMode analysisMode = AnalysisMode.fromRequest(mode);
     mediaService.requireOwnedMetadata(id, userId);
     requireVideoContext(id);
     dispatchService.requireAiQuota(userId);
-    AnalysisMode analysisMode = AnalysisMode.fromRequest(mode);
     return runInteractive(
         () -> aiService.followUp(id, normalizedGoal, normalizedQuestion, analysisMode));
   }
@@ -135,11 +143,29 @@ public class AnalysisController {
       @RequestParam Long id,
       @RequestParam String query,
       @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
+    String normalizedQuery = normalizeText(query, "检索问题");
     mediaService.requireOwnedMetadata(id, userId);
     requireVideoContext(id);
     dispatchService.requireAiQuota(userId);
-    String normalizedQuery = normalizeText(query, "检索问题");
     return runInteractive(() -> aiService.searchEvidence(id, normalizedQuery));
+  }
+
+  @GetMapping("/evidence-detail")
+  public Result<VideoEvidenceHit> evidenceDetail(
+      @RequestParam Long id,
+      @RequestParam long startMs,
+      @RequestAttribute(AuthService.REQUEST_USER_ID) Long user) {
+    mediaService.requireOwnedMetadata(id, user);
+    var context = checkpointService.loadContext(id);
+    if (context == null) throw new java.util.NoSuchElementException("视频上下文不存在");
+    var s =
+        context.segments().stream()
+            .filter(segment -> segment.startMs() == startMs)
+            .findFirst()
+            .orElseThrow(() -> new java.util.NoSuchElementException("证据片段不存在"));
+    String source = s.transcript().isBlank() ? "OCR" : s.ocrTexts().isEmpty() ? "ASR" : "ASR+OCR";
+    return Result.ok(
+        new VideoEvidenceHit(s.startMs(), s.endMs(), source, "", s.transcript(), s.ocrTexts()));
   }
 
   @PostMapping("/agent-feedback")
@@ -210,10 +236,7 @@ public class AnalysisController {
         TaskEventService.ANALYSIS,
         normalizedGoal,
         analysisMode,
-        () ->
-            TaskEvent.of(
-                statusService.current(id, normalizedGoal, analysisMode),
-                statusService.stage(id, normalizedGoal, analysisMode)));
+        () -> statusService.snapshot(id, normalizedGoal, analysisMode));
   }
 
   @GetMapping("/agent-evaluation")

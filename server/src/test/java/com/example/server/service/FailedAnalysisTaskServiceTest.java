@@ -10,11 +10,8 @@ import com.example.server.mapper.FailedAnalysisTaskMapper;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
 
 class FailedAnalysisTaskServiceTest {
   @Test
@@ -22,11 +19,7 @@ class FailedAnalysisTaskServiceTest {
     var mapper = mock(FailedAnalysisTaskMapper.class);
     var service =
         new FailedAnalysisTaskService(
-            mapper,
-            mock(RocketMQTemplate.class),
-            mock(StringRedisTemplate.class),
-            mock(TaskEventService.class),
-            "analysis");
+            mapper, mock(AnalysisRuns.class), mock(TaskEventService.class));
     RuntimeException first = new RuntimeException("first");
     RuntimeException second = new RuntimeException("second", first);
     first.initCause(second);
@@ -62,27 +55,26 @@ class FailedAnalysisTaskServiceTest {
                   TaskStage.COMPLETED);
               return null;
             })
-        .when(fixture.mq)
-        .convertAndSend(anyString(), any(AnalysisTaskMsg.class));
+        .when(fixture.runs)
+        .dispatch(any(AnalysisTaskMsg.class));
     fixture.service.replay(1L);
     assertEquals(List.of(TaskStage.MANUAL_REPLAY, TaskStage.COMPLETED), stages);
   }
 
   @Test
-  void failedReplayDispatchTerminatesTheQueuedStateAndLeavesTheLedgerRetryable() {
-    var fixture = fixture();
-    doThrow(new IllegalStateException("broker down"))
-        .when(fixture.mq)
-        .convertAndSend(anyString(), any(AnalysisTaskMsg.class));
-    assertThrows(IllegalStateException.class, () -> fixture.service.replay(1L));
-    verify(fixture.events)
-        .publishAnalysis(
-            eq(7L),
-            eq("goal"),
-            eq(AnalysisMode.GENERAL),
-            argThat(status -> status.state() == TaskStatus.State.FAILED),
-            eq(TaskStage.DISPATCH_FAILED));
-    verify(fixture.mapper, never()).updateById(any(FailedAnalysisTask.class));
+  void missingMediaOrFailedLedgerUpdatePreventsReplay() {
+    var f = fixture();
+    doThrow(new IllegalArgumentException("媒体已删除")).when(f.runs).create(any(), any(), any(), eq(1L));
+    assertThrows(IllegalArgumentException.class, () -> f.service.replay(1L));
+    verify(f.runs, never()).dispatch(any());
+  }
+
+  @Test
+  void placeholderGoalCannotBeReplayed() {
+    var f = fixture();
+    f.mapper.selectById(1L).setUserGoal("(消息缺少分析目标)");
+    assertThrows(IllegalArgumentException.class, () -> f.service.replay(1L));
+    verifyNoInteractions(f.runs);
   }
 
   private Fixture fixture() {
@@ -95,19 +87,14 @@ class FailedAnalysisTaskServiceTest {
     task.setStatus("FAILED");
     when(mapper.selectById(1L)).thenReturn(task);
     when(mapper.updateById(any(FailedAnalysisTask.class))).thenReturn(1);
-    var redis = mock(StringRedisTemplate.class);
-    ValueOperations<String, String> values = mock(ValueOperations.class);
-    when(redis.opsForValue()).thenReturn(values);
-    when(values.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
-    var mq = mock(RocketMQTemplate.class);
+    var runs = mock(AnalysisRuns.class);
     var events = mock(TaskEventService.class);
-    return new Fixture(
-        new FailedAnalysisTaskService(mapper, mq, redis, events, "analysis"), mapper, mq, events);
+    return new Fixture(new FailedAnalysisTaskService(mapper, runs, events), mapper, runs, events);
   }
 
   private record Fixture(
       FailedAnalysisTaskService service,
       FailedAnalysisTaskMapper mapper,
-      RocketMQTemplate mq,
+      AnalysisRuns runs,
       TaskEventService events) {}
 }

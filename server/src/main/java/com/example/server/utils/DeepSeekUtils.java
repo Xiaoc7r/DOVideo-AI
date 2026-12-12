@@ -290,7 +290,7 @@ public class DeepSeekUtils {
                     逐项执行 Plan 中的任务，最终产物必须覆盖全部任务。
                     conclusions 中的每条结论都必须至少绑定一条真实证据。
                     evidence.claim 必须原样复制它所支持的 conclusion，timestampMs 必须落在原始片段内，source 只能是 ASR、OCR 或 ASR+OCR。
-                    不得使用视频上下文之外的事实。
+                    ASR+OCR 必须引用两种来源，使用「语音原文 / 单帧文字」格式。不得使用视频上下文之外的事实。
                     如果存在 Critic 反馈，只修正被指出的问题，并保留已经核验通过的结论和证据。
 
                     只返回 JSON：
@@ -400,12 +400,13 @@ public class DeepSeekUtils {
     if (response == null || response.isBlank()) {
       throw new IllegalStateException("模型返回空响应");
     }
-    String json = response.replace("```json", "").replace("```", "").trim();
-    int start = json.indexOf('{');
-    int end = json.lastIndexOf('}');
-    if (start < 0 || end <= start) throw new IllegalStateException("模型未返回 JSON 对象");
-    json = json.substring(start, end + 1);
-    return objectMapper.readValue(json, type);
+    String json = response.trim();
+    if (json.startsWith("```") && json.endsWith("```") && json.indexOf('\n') > 0)
+      json = json.substring(json.indexOf('\n') + 1, json.length() - 3).trim();
+    return objectMapper
+        .readerFor(type)
+        .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+        .readValue(json);
   }
 
   private <T> T structuredChat(String stage, String prompt, Class<T> type) throws Exception {
@@ -436,6 +437,7 @@ public class DeepSeekUtils {
             started);
         return response;
       } catch (RuntimeException e) {
+        AgentExecutionBudget.propagateCancellation(e);
         lastError = e;
         telemetry.incrementCurrent("modelCallFailures", 1);
         boolean retriable = isRetriableModelFailure(e);
@@ -499,6 +501,8 @@ public class DeepSeekUtils {
     List<ChatMessage> messages = new ArrayList<>();
     messages.add(SystemMessage.from(SYSTEM_POLICY + "\n" + systemPrompt));
     messages.add(UserMessage.from(userPrompt));
+    var calls = new java.util.HashMap<String, String>();
+    int total = 0;
     for (int round = 0; round < maxRounds; round++) {
       ChatRequest request =
           ChatRequest.builder().messages(messages).toolSpecifications(toolSpecifications).build();
@@ -513,7 +517,9 @@ public class DeepSeekUtils {
           if (!allowed) {
             throw new IllegalArgumentException("模型请求了未授权工具: " + toolRequest.name());
           }
-          String result = toolExecutor.apply(toolRequest.arguments());
+          AgentExecutionBudget.check("工具调用");
+          if (++total > 6 || round + 1 >= maxRounds) throw new IllegalStateException("工具调用次数已达上限");
+          String result = calls.computeIfAbsent(toolRequest.arguments(), toolExecutor);
           messages.add(ToolExecutionResultMessage.from(toolRequest, result));
         }
       } else {
@@ -548,6 +554,7 @@ public class DeepSeekUtils {
         telemetry.failCurrentStage(stage, started);
         throw e;
       } catch (RuntimeException e) {
+        AgentExecutionBudget.propagateCancellation(e);
         lastError = e;
         telemetry.incrementCurrent("modelCallFailures", 1);
         boolean retriable = isRetriableModelFailure(e);
@@ -581,7 +588,10 @@ public class DeepSeekUtils {
 
   private void waitBeforeRetry(int attempt) {
     try {
-      Thread.sleep(1_000L << attempt);
+      long wait = 1000L << attempt;
+      if (AgentExecutionBudget.remainingMillis() <= wait)
+        throw new AgentExecutionBudget.DeadlineExceededException("剩余时间不足以重试");
+      Thread.sleep(wait);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new IllegalStateException("模型重试被中断", e);

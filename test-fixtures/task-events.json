@@ -1,0 +1,15 @@
+[
+  {
+    "state": "QUEUED",
+    "message": "转码🎞️",
+    "stage": "QUEUED"
+  },
+  {
+    "state": "PROCESSING",
+    "stage": "PLAN_COMPLETED"
+  },
+  {
+    "state": "COMPLETED",
+    "result": "时间 [100:00]"
+  }
+]

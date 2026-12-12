@@ -5,6 +5,7 @@ import com.example.server.dto.MediaSummary;
 import com.example.server.entity.MediaFile;
 import com.example.server.service.AuthService;
 import com.example.server.service.ChunkUploadService;
+import com.example.server.service.LinkImports;
 import com.example.server.service.MediaIngestService;
 import com.example.server.service.MediaService;
 import java.util.List;
@@ -26,10 +27,14 @@ public class MediaController {
   private final MediaIngestService mediaIngestService;
   private final MediaService mediaService;
 
+  private final LinkImports imports;
+
   public MediaController(
+      LinkImports imports,
       ChunkUploadService chunkUploadService,
       MediaIngestService mediaIngestService,
       MediaService mediaService) {
+    this.imports = imports;
     this.chunkUploadService = chunkUploadService;
     this.mediaIngestService = mediaIngestService;
     this.mediaService = mediaService;
@@ -41,15 +46,28 @@ public class MediaController {
   @PostMapping("/init-upload")
   public Result<String> initUpload(
       @RequestParam String filename,
+      @RequestParam(required = false) Long size,
+      @RequestParam(required = false) String fingerprint,
       @RequestParam int totalChunks,
       @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId)
       throws Exception {
-    return Result.ok(chunkUploadService.initialize(filename, totalChunks, userId));
+    return Result.ok(
+        chunkUploadService.initialize(filename, totalChunks, userId, size, fingerprint));
+  }
+
+  @DeleteMapping("/upload-session")
+  public Result<Void> abandon(
+      @RequestParam String uploadId, @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
+    chunkUploadService.abandon(uploadId, userId);
+    return Result.ok();
   }
 
   @GetMapping("/upload-status")
   public Result<Set<Integer>> uploadStatus(
-      @RequestParam String uploadId, @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
+      @RequestParam String uploadId,
+      @RequestParam(required = false) String fingerprint,
+      @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
+    chunkUploadService.verifyFile(uploadId, userId, fingerprint);
     return Result.ok(chunkUploadService.uploadedChunks(uploadId, userId));
   }
 
@@ -89,8 +107,12 @@ public class MediaController {
 
   @GetMapping("/list")
   public Result<List<MediaSummary>> getList(
-      @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
-    return Result.ok(mediaService.listByUser(userId).stream().map(MediaSummary::from).toList());
+      @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId,
+      @RequestParam(required = false) Long before,
+      @RequestParam(defaultValue = "24") int limit,
+      @RequestParam(defaultValue = "") String query) {
+    return Result.ok(
+        mediaService.page(userId, before, limit, query).stream().map(MediaSummary::from).toList());
   }
 
   @GetMapping("/playback")
@@ -105,5 +127,21 @@ public class MediaController {
       @RequestParam("id") Long id, @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
     mediaService.deleteOwnedMedia(id, userId);
     return Result.ok();
+  }
+
+  @PostMapping("/upload-url/jobs")
+  @org.springframework.web.bind.annotation.ResponseStatus(
+      org.springframework.http.HttpStatus.ACCEPTED)
+  public Result<LinkImports.Status> startImport(
+      @RequestParam String url, @RequestAttribute(AuthService.REQUEST_USER_ID) Long user) {
+    return Result.ok(imports.start(url, user));
+  }
+
+  @GetMapping("/upload-url/jobs/{id}")
+  public Result<LinkImports.Status> readImport(
+      @org.springframework.web.bind.annotation.PathVariable String id,
+      @RequestAttribute(AuthService.REQUEST_USER_ID) Long user)
+      throws Exception {
+    return Result.ok(imports.get(user, id));
   }
 }

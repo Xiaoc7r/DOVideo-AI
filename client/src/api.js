@@ -1,4 +1,4 @@
-const API_BASE = (import.meta.env?.VITE_API_BASE_URL || '').replace(/\/$/, '')
+export const API_BASE = (import.meta.env?.VITE_API_BASE_URL || '').replace(/\/$/, '')
 const TOKEN_KEY = 'authToken'
 let sessionRevision = 0
 
@@ -68,7 +68,6 @@ function unwrap(response, envelope) {
     url: response.url,
     json: async () => payload,
     text: async () => (response.ok ? dataAsText(payload) : envelope.message || ''),
-    raw: response,
   }
 }
 
@@ -78,10 +77,14 @@ export async function apiRequest(path, options = {}) {
   const isCurrentSession = captureAuthSession()
   if (token) headers.set('Authorization', `Bearer ${token}`)
 
+  const { timeoutMs = 30_000, ...request } = options
+  const deadline = AbortSignal.timeout(timeoutMs)
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline
   let response
   try {
-    response = await fetch(`${API_BASE}${path}`, { ...options, headers })
+    response = await fetch(`${API_BASE}${path}`, { ...request, headers, signal })
   } catch (error) {
+    if (deadline.aborted) throw new Error('请求超时，请稍后重试')
     if (error?.name === 'AbortError') throw error
     throw new Error('无法连接后端服务，请确认后端已启动且地址配置正确', { cause: error })
   }
@@ -94,14 +97,16 @@ export async function apiRequest(path, options = {}) {
   const contentType = response.headers.get('content-type') || ''
   if (!contentType.includes('application/json')) return response
 
+  const rawText = await response.text()
   let envelope
   try {
-    envelope = await response.clone().json()
-  } catch {
-    // 声明是 JSON 却解析不了（例如空 body），退回原始响应交给调用方处理。
-    return response
-  }
-  if (!isEnvelope(envelope)) return response
-
+    envelope = JSON.parse(rawText)
+  } catch {}
+  if (!isEnvelope(envelope))
+    return new Response(rawText, {
+      headers: response.headers,
+      status: response.status,
+      statusText: response.statusText,
+    })
   return unwrap(response, envelope)
 }

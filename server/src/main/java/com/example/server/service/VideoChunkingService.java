@@ -62,6 +62,7 @@ public class VideoChunkingService {
     try {
       return deepSeekUtils.summarizeChunk(segments);
     } catch (RuntimeException e) {
+      AgentExecutionBudget.propagateCancellation(e);
       telemetry.incrementCurrent("summaryFallbacks", 1);
       String rawText =
           segments.stream()
@@ -81,6 +82,7 @@ public class VideoChunkingService {
     try {
       return embeddingUtils.embed(text);
     } catch (RuntimeException e) {
+      AgentExecutionBudget.propagateCancellation(e);
       telemetry.incrementCurrent("embeddingFallbacks", 1);
       return List.of();
     }

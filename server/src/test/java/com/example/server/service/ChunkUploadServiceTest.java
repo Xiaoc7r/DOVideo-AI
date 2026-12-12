@@ -36,6 +36,7 @@ class ChunkUploadServiceTest {
   private final Map<String, String> receipts = new java.util.concurrent.ConcurrentHashMap<>();
   private final MediaFile media = new MediaFile();
   private ChunkUploadService service;
+  private final UploadLedger ledger = mock(UploadLedger.class);
 
   @BeforeEach
   void setUp() throws Exception {
@@ -44,6 +45,8 @@ class ChunkUploadServiceTest {
     when(redis.opsForValue()).thenReturn(values);
     Map<Object, Object> metadata =
         new HashMap<>(Map.of("filename", "sample.mp4", "totalChunks", "2", "userId", "7"));
+    when(ledger.completed(anyString(), anyLong())).thenReturn(null);
+    when(hashes.putIfAbsent(anyString(), any(), any())).thenReturn(true);
     when(hashes.entries(KEY)).thenReturn(metadata);
     when(sets.members(KEY + ":parts")).thenReturn(Set.of("0", "1"));
     // Model Redis deletions so a test observes the actual post-merge status.
@@ -83,10 +86,17 @@ class ChunkUploadServiceTest {
         .thenReturn("http://localhost:9000/media/sample.mp4");
     media.setId(42L);
     media.setUserId(7L);
-    when(mediaService.saveUploadedMedia(anyString(), anyString(), eq(7L), anyString()))
+    when(ledger.finish(eq(UPLOAD_ID), eq(2), anyString(), anyString(), eq(7L), anyString()))
         .thenReturn(media);
     when(mediaService.requireOwnedMedia(42L, 7L)).thenReturn(media);
-    service = new ChunkUploadService(redis, redisson, minio, mediaService);
+    service =
+        new ChunkUploadService(
+            redis,
+            redisson,
+            minio,
+            mediaService,
+            ledger,
+            mock(com.example.server.utils.MediaProcessRunner.class));
   }
 
   @Test
@@ -175,11 +185,11 @@ class ChunkUploadServiceTest {
     assertEquals(Set.of(0, 1), service.uploadedChunks(UPLOAD_ID, 7L));
     assertSame(media, service.complete(UPLOAD_ID, 7L));
 
-    verify(mediaService, times(1)).saveUploadedMedia(anyString(), anyString(), eq(7L), anyString());
+    verify(ledger, times(1))
+        .finish(eq(UPLOAD_ID), eq(2), anyString(), anyString(), eq(7L), anyString());
     verify(redis).expire(KEY, 1, TimeUnit.DAYS);
     verify(redis).expire(KEY + ":parts", 1, TimeUnit.DAYS);
-    verify(minio).removeObject("chunk-uploads/" + UPLOAD_ID + "/part-0");
-    verify(minio).removeObject("chunk-uploads/" + UPLOAD_ID + "/part-1");
+    verify(minio, never()).removeObject(anyString());
   }
 
   @Test
@@ -200,6 +210,19 @@ class ChunkUploadServiceTest {
     assertSame(media, service.complete(UPLOAD_ID, 7L));
     assertEquals(Set.of(0, 1), service.uploadedChunks(UPLOAD_ID, 7L));
     assertSame(media, service.complete(UPLOAD_ID, 7L));
-    verify(mediaService, times(1)).saveUploadedMedia(anyString(), anyString(), eq(7L), anyString());
+    verify(ledger, times(1))
+        .finish(eq(UPLOAD_ID), eq(2), anyString(), anyString(), eq(7L), anyString());
+  }
+
+  @Test
+  void committedUploadSurvivesLostRedisReceipt() throws Exception {
+    doThrow(new IllegalStateException("cache offline"))
+        .when(values)
+        .set(anyString(), anyString(), anyLong(), any(TimeUnit.class));
+    assertSame(media, service.complete(UPLOAD_ID, 7L));
+    when(ledger.completed(UPLOAD_ID, 7L)).thenReturn(42L);
+    assertSame(media, service.complete(UPLOAD_ID, 7L));
+    verify(ledger, times(1))
+        .finish(eq(UPLOAD_ID), eq(2), anyString(), anyString(), eq(7L), anyString());
   }
 }

@@ -177,8 +177,46 @@ test('a late follow-up from the previous plan cannot append to a revision of the
   await workspace.rerunWithPlan()
   answer.resolve(json('late old answer'))
   await asking
-  assert.equal(workspace.sidebar.value.content, '')
+  assert.equal(workspace.sidebar.value.content, 'old report')
   assert.equal(workspace.sidebar.value.loading, true)
   assert.equal(workspace.sidebar.value.followUpLoading, false)
   assert.equal(workspace.sidebar.value.rerunLoading, false)
+})
+
+test('editing the evidence query invalidates a pending result', async () => {
+  const pending = deferred()
+  globalThis.fetch = () => pending.promise
+  const w = setup()
+  w.sidebar.value.mediaId = 7
+  w.sidebar.value.evidenceQuery = '甲'
+  const request = w.searchEvidence()
+  w.sidebar.value.evidenceQuery = '乙'
+  pending.resolve(json([{ snippet: '甲' }]))
+  await request
+  assert.deepEqual(w.sidebar.value.evidenceResults, [])
+  assert.equal(w.sidebar.value.evidenceLoading, false)
+})
+test('follow-up uses JSON and preserves a newer draft', async () => {
+  const pending = deferred()
+  globalThis.fetch = (url, options) => {
+    assert.equal(url, '/analysis/follow-up')
+    assert.equal(JSON.parse(options.body).question, '第一问')
+    return pending.promise
+  }
+  const w = setup()
+  Object.assign(w.sidebar.value, {
+    type: 'ai',
+    mediaId: 7,
+    mode: 'result',
+    visible: true,
+    goal: '目标',
+    analysisMode: 'GENERAL',
+    followUp: '第一问',
+  })
+  const request = w.submitFollowUp()
+  w.sidebar.value.followUp = '第二问'
+  pending.resolve(json('第一答'))
+  await request
+  assert.equal(w.sidebar.value.followUp, '第二问')
+  assert.match(w.sidebar.value.content, /第一答/)
 })

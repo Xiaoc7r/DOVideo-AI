@@ -32,6 +32,8 @@ public class AudioExportService {
 
     Path outputPath = null;
     try {
+      if (!processes.probe(inputPath).hasAudio())
+        throw new IllegalArgumentException("视频没有音轨，无法导出 MP3");
       outputPath = Files.createTempFile("dovideo-audio-", ".mp3");
       processes.ffmpeg(
           List.of(

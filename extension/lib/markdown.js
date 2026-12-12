@@ -10,7 +10,7 @@
 const THINK_BLOCK = /<think>[\s\S]*?<\/think>/gi
 const CLOSE_THINK = '</think>'
 // 只认不带链接的时间戳，避免把 [00:30](...) 这类已有链接二次包装。
-const BARE_TIMESTAMP = /\[((?:\d{1,2}:)?\d{1,2}:\d{2})\](?!\()/g
+const BARE_TIMESTAMP = /\[((?:\d+:)?\d+:\d{2})\](?!\()/g
 const TIMESTAMP_HREF = /^#video-t=(\d+)$/
 const HEADING = /^(#{1,6})\s+(.*)$/
 const FENCE = /^```(\w*)\s*$/
@@ -20,7 +20,7 @@ const ORDERED_ITEM = /^\s*\d+[.)]\s+/
 const HORIZONTAL_RULE = /^(?:-{3,}|\*{3,}|_{3,})$/
 // 顺序敏感：** 必须排在 * 之前，否则粗体会被当成两个斜体。
 const INLINE =
-  /(\*\*([^*]+)\*\*)|(\*([^*]+)\*)|(`([^`]+)`)|(\[([^\]]*)\]\(([^)\s]+)\))|(\[((?:\d{1,2}:)?\d{1,2}:\d{2})\](?!\())/g
+  /(\*\*([^*]+)\*\*)|(\*([^*]+)\*)|(`([^`]+)`)|(\[([^\]]*)\]\(([^)\s]+)\))|(\[((?:\d+:)?\d+:\d{2})\](?!\())/g
 
 /** 剔除模型可能带出的 <think> 推理残留；若整段都是推理，则回退原文避免结果为空。 */
 export function stripThink(markdown) {
@@ -29,7 +29,8 @@ export function stripThink(markdown) {
   const cleaned = withoutBlocks.includes(CLOSE_THINK)
     ? withoutBlocks.split(CLOSE_THINK).pop()
     : withoutBlocks
-  return cleaned.trim() ? cleaned : source
+  const visible = cleaned.replace(/<think>[\s\S]*$/i, '')
+  return visible.trim() ? visible : '未生成可显示的正文'
 }
 
 /** [00:30] → [00:30](#video-t=30)，沿用网页端既有约定，渲染层据此产出时间戳胶囊。 */

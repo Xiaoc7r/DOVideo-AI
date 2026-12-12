@@ -85,7 +85,14 @@
             @drop.prevent="handleDrop"
           >
             <div class="split-container" v-if="!uploading">
-              <label for="file-input" class="skew-pane pane-local">
+              <label
+                role="button"
+                tabindex="0"
+                @keydown.enter.prevent="$event.currentTarget.click()"
+                @keydown.space.prevent="$event.currentTarget.click()"
+                for="file-input"
+                class="skew-pane pane-local"
+              >
                 <div class="pane-content unskew">
                   <div class="magnet-icon">
                     <svg
@@ -223,11 +230,14 @@
         </transition>
       </section>
 
-      <section v-if="list.length > 0" class="workspace-section">
+      <button v-if="audioDownload" class="cyber-btn" @click="audioDownload.abort()">
+        取消音频下载 {{ audioBytes ? formatBytes(audioBytes) : '' }}
+      </button>
+      <section v-if="list.length > 0 || searchQuery" class="workspace-section">
         <div class="section-header">
           <div class="library-title">
             <h3>视频资料库</h3>
-            <div class="count-chip">{{ list.length }} 个视频</div>
+            <div class="count-chip">已加载 {{ list.length }} 个视频</div>
           </div>
           <label class="library-search">
             <svg
@@ -263,13 +273,26 @@
             @analyze="openAgent"
           />
         </div>
+        <button
+          v-if="hasMore"
+          class="cyber-btn"
+          type="button"
+          :disabled="listLoading"
+          @click="fetchList({ more: true })"
+        >
+          加载更多
+        </button>
         <div v-if="visibleList.length === 0" class="library-empty">
           <p>没有找到“{{ searchQuery }}”</p>
           <button type="button" @click="searchQuery = ''">清除搜索</button>
         </div>
       </section>
 
-      <div v-if="currentUser && (listError || !list.length)" class="library-empty" role="status">
+      <div
+        v-if="currentUser && (listError || (!list.length && !searchQuery))"
+        class="library-empty"
+        role="status"
+      >
         <p>
           {{
             listLoading
@@ -472,11 +495,12 @@
                     :key="`${hit.startMs}-${hit.endMs}`"
                     type="button"
                     :title="hit.snippet || '该时间段暂无可展示文本'"
-                    @click="seekToEvidence(hit.startMs)"
+                    @click="focusEvidence(hit)"
                   >
                     <strong>{{ formatEvidenceTime(hit.startMs) }}</strong>
                     <small>{{ hit.source || '视频证据' }}</small>
                     <span>{{ hit.snippet || '该时间段暂无可展示文本' }}</span>
+                    <span v-if="hit.expanded" class="evidence-full">{{ hit.expanded }}</span>
                   </button>
                 </div>
               </div>
@@ -547,10 +571,23 @@
                       >结构完整 {{ sidebar.evaluation.structuredValid ? '通过' : '待完善' }}</span
                     >
                     <span
-                      >证据支持 {{ formatPercent(sidebar.evaluation.evidenceSupportRate) }}</span
+                      >引文匹配
+                      {{
+                        formatPercent(
+                          sidebar.evaluation.citationMatchRate ??
+                            sidebar.evaluation.evidenceSupportRate,
+                        )
+                      }}</span
                     >
                     <span
-                      >Critic {{ sidebar.evaluation.criticPassed ? '通过' : '达到轮次上限' }}</span
+                      >Critic
+                      {{
+                        sidebar.evaluation.criticPassed
+                          ? '通过'
+                          : sidebar.evaluation.criticStatus === 'PENDING'
+                            ? '待校验'
+                            : '未通过，请核验'
+                      }}</span
                     >
                   </div>
                 </div>
@@ -609,95 +646,30 @@
         </div>
       </div>
 
-      <div v-if="showAuthModal" class="auth-backdrop" @click.self="closeAuthModal">
-        <div
-          ref="authPanel"
-          class="auth-panel"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="auth-title"
-          @keydown="trapAuthFocus"
-        >
-          <div class="auth-header">
-            <h2 id="auth-title" class="auth-title">
-              {{ authMode === 'login' ? '用户登录' : '新用户注册' }}
-            </h2>
-            <button class="close-btn" @click="closeAuthModal" aria-label="关闭登录窗口">×</button>
-          </div>
-          <form class="auth-body" @submit.prevent="handleAuth">
-            <div class="input-group">
-              <label for="auth-username">用户名</label>
-              <input
-                id="auth-username"
-                v-model="authForm.username"
-                type="text"
-                placeholder="输入账号"
-                autocomplete="username"
-                autofocus
-              />
-            </div>
-            <div class="input-group">
-              <label for="auth-password">密码</label>
-              <input
-                id="auth-password"
-                v-model="authForm.password"
-                type="password"
-                placeholder="输入密码"
-                :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'"
-              />
-            </div>
-            <div class="input-group" v-if="authMode === 'register'">
-              <label for="auth-nickname">昵称</label>
-              <input
-                id="auth-nickname"
-                v-model="authForm.nickname"
-                type="text"
-                placeholder="设置一个好听的名字"
-                autocomplete="nickname"
-              />
-            </div>
-            <div class="auth-action">
-              <button type="submit" class="cyber-btn" :disabled="authLoading">
-                <span v-if="!authLoading">{{
-                  authMode === 'login' ? '立即登录' : '提交注册'
-                }}</span>
-                <span v-else>请求处理中...</span>
-              </button>
-            </div>
-            <div class="auth-toggle">
-              <span class="toggle-text">{{
-                authMode === 'login' ? '没有账号?' : '已有账号?'
-              }}</span>
-              <button
-                type="button"
-                class="toggle-link"
-                :disabled="authLoading"
-                @click="switchAuthMode()"
-              >
-                {{ authMode === 'login' ? '去注册' : '去登录' }}
-              </button>
-            </div>
-            <p
-              v-if="authMessage"
-              class="auth-msg"
-              :class="{ error: authError }"
-              :role="authError ? 'alert' : 'status'"
-              aria-live="polite"
-            >
-              {{ authMessage }}
-            </p>
-          </form>
-        </div>
-      </div>
+      <AuthDialog
+        v-if="showAuthModal"
+        v-model="authForm"
+        :auth-mode="authMode"
+        :auth-error="authError"
+        :auth-message="authMessage"
+        :auth-loading="authLoading"
+        :trap-panel-focus="trapPanelFocus"
+        @close="closeAuthModal"
+        @submit="handleAuth"
+        @switch="switchAuthMode()"
+      />
     </main>
   </div>
 </template>
 
 <script setup>
+import { useAudioDownload } from './useAudioDownload.js'
+import { importVideo } from '../../extension/lib/linkImport.js'
+import AuthDialog from './components/AuthDialog.vue'
 import { computed, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
 import { apiRequest, captureAuthSession, clearAuthToken, hasAuthToken, setAuthToken } from './api'
 import {
-  forgetUploadProgress,
+  abandonUpload,
   formatBytes,
   formatDurationText,
   hasUploadProgress,
@@ -737,7 +709,7 @@ const searchQuery = ref('')
 const videoPlayer = ref(null)
 const sidebarPanel = ref(null)
 const sidebarBody = ref(null)
-const authPanel = ref(null)
+
 const deletingId = ref(null)
 const isOffline = ref(typeof navigator !== 'undefined' && navigator.onLine === false)
 const activeTasks = ref([])
@@ -989,8 +961,13 @@ const resumeUpload = async () => {
   await uploadFile()
 }
 
-const discardResumableUpload = () => {
-  forgetUploadProgress(resumableFile.value, currentUser.value?.id)
+const discardResumableUpload = async () => {
+  try {
+    await abandonUpload(resumableFile.value, currentUser.value?.id)
+  } catch (error) {
+    showMsg(error.message, true)
+    return
+  }
   resumableFile.value = null
   resumableChunks.value = { done: 0, total: 0 }
   showMsg('已清除保留的上传进度，下次将从头开始')
@@ -1044,12 +1021,15 @@ const handleUrlUpload = async () => {
   formData.append('url', normalizedUrl)
 
   try {
-    const res = await apiRequest('/media/upload-url', {
-      method: 'POST',
-      body: formData,
-    })
-    if (!res.ok) throw new Error(await res.text())
-    const uploadedMedia = await res.json()
+    const uploadedMedia = await importVideo(
+      async (path, options) => {
+        const res = await apiRequest(path, options)
+        if (!res.ok) throw new Error(await res.text())
+        return await res.json()
+      },
+      formData,
+      isCurrentUpload,
+    )
     if (!isCurrentUpload()) return
 
     showMsg('✅ 链接资源已入库')
@@ -1090,7 +1070,14 @@ const dismissMessage = () => {
   messageIsError.value = false
 }
 
-const fetchList = async ({ notify = false } = {}) => {
+const hasMore = ref(false)
+let searchTimer
+watch(searchQuery, () => {
+  clearTimeout(searchTimer)
+  listRequestVersion++
+  searchTimer = setTimeout(() => fetchList(), 250)
+})
+const fetchList = async ({ notify = false, more = false } = {}) => {
   const requestVersion = ++listRequestVersion
   const isCurrentSession = captureAuthSession()
   const isCurrentRequest = () => requestVersion === listRequestVersion && isCurrentSession()
@@ -1103,12 +1090,15 @@ const fetchList = async ({ notify = false } = {}) => {
   listError.value = ''
   try {
     // 带时间戳绕开浏览器缓存，避免删除/新增之后列表还是旧的。
-    const res = await apiRequest(`/media/list?_t=${Date.now()}`)
+    const params = new URLSearchParams({ limit: '24', query: searchQuery.value.trim() })
+    if (more && list.value.length) params.set('before', String(list.value.at(-1).id))
+    const res = await apiRequest(`/media/list?${params}&_t=${Date.now()}`)
     if (res.status === 401) return null
     if (!res.ok) throw new Error('加载视频列表失败')
     const media = await res.json()
     if (!isCurrentRequest()) return null
-    list.value = media
+    hasMore.value = media.length === 24
+    list.value = more ? [...list.value, ...media] : media
   } catch (error) {
     if (!isCurrentRequest()) return null
     console.error(error)
@@ -1165,7 +1155,9 @@ const scrollToLatestAnswer = async () => {
   anchor?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
+let pendingSeek
 const seekVideo = (seconds) => {
+  pendingSeek?.abort()
   if (!Number.isFinite(seconds)) return
   const player = videoPlayer.value
   if (!player) {
@@ -1179,7 +1171,15 @@ const seekVideo = (seconds) => {
     return
   }
   if (player.readyState === 0) {
-    player.addEventListener('loadedmetadata', () => seekVideo(seconds), { once: true })
+    pendingSeek = new AbortController()
+    const mediaId = sidebar.value.mediaId
+    player.addEventListener(
+      'loadedmetadata',
+      () => {
+        if (player === videoPlayer.value && mediaId === sidebar.value.mediaId) seekVideo(seconds)
+      },
+      { once: true, signal: pendingSeek.signal },
+    )
     return
   }
   const duration = player.duration
@@ -1196,6 +1196,28 @@ const seekEvidence = (event) => {
   seekVideo(Number(link.getAttribute('href').split('=')[1]))
 }
 
+const focusEvidence = async (hit) => {
+  seekToEvidence(hit.startMs)
+  if (hit.expanded || hit.fetching) return
+  const id = sidebar.value.mediaId
+  hit.fetching = true
+  try {
+    let detail = hit
+    if (!DEMO_MODE) {
+      const response = await apiRequest(
+        '/analysis/evidence-detail?' + new URLSearchParams({ id, startMs: hit.startMs }),
+      )
+      if (!response.ok) return
+      detail = await response.json()
+    }
+    if (id === sidebar.value.mediaId && sidebar.value.evidenceResults.includes(hit))
+      hit.expanded = [detail.transcript, ...(detail.ocrTexts || [])].filter(Boolean).join('\n')
+  } catch {
+    /* The original snippet remains available offline. */
+  } finally {
+    hit.fetching = false
+  }
+}
 const seekToEvidence = (timestampMs) => seekVideo(Number(timestampMs) / 1000)
 const formatEvidenceTime = (timestampMs) => {
   const seconds = Math.max(0, Math.floor(Number(timestampMs) / 1000))
@@ -1309,34 +1331,7 @@ const deleteItem = async (item) => {
   }
 }
 
-const downloadAudio = async (item) => {
-  if (DEMO_MODE) {
-    showMsg(`演示模式：${item.filename} 音频已准备`)
-    return
-  }
-  let fileName = item.filename || 'audio.mp3'
-  fileName = fileName.replace(/\.[^/.]+$/, '') + '.mp3'
-  try {
-    showMsg('正在转码并下载...')
-    const res = await apiRequest(`/analysis/download?id=${item.id}`)
-    // 失败时后端返回的是 JSON 信封，api.js 会把 message 解包给 text()，
-    // 这里读出来向上抛，避免把“视频不存在 / 无权访问 / 转码失败”统一显示成同一句话。
-    if (!res.ok) throw new Error((await res.text()) || '请稍后重试')
-    const blob = await res.blob()
-    const downloadUrl = window.URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = downloadUrl
-    link.download = fileName
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    window.URL.revokeObjectURL(downloadUrl)
-    showMsg('✅ 下载完成')
-  } catch (e) {
-    showMsg('音频下载失败：' + (e?.message || '请稍后重试'), true)
-  }
-}
-
+const { audioBytes, audioDownload, downloadAudio } = useAudioDownload(showMsg, DEMO_MODE)
 const restoreFocus = (element) => {
   if (element?.isConnected && typeof element.focus === 'function') element.focus()
 }
@@ -1364,9 +1359,6 @@ const handleKeydown = (event) => {
 }
 
 /** 弹窗内循环 Tab，键盘用户不会一路跳到被遮住的背景里。 */
-const trapAuthFocus = (event) => {
-  trapPanelFocus(event, authPanel.value)
-}
 const trapPanelFocus = (event, panel) => {
   if (event.key !== 'Tab' || !panel) return
   const focusable = [
@@ -1446,7 +1438,21 @@ const handleAuth = async () => {
   }
 }
 /** 退出与登录失效走同一套清理，避免两处漏掉不同的字段。 */
-const resetSessionState = () => {
+const onExternalSession = (event) => {
+  if (!['authToken', 'user', null].includes(event.key) || DEMO_MODE) return
+  resetSessionState(false)
+  const saved = localStorage.getItem('user')
+  if (saved && hasAuthToken()) {
+    try {
+      currentUser.value = JSON.parse(saved)
+      closeAuthModal()
+      void fetchList()
+    } catch {}
+  }
+}
+const resetSessionState = (removeUser = true) => {
+  pendingSeek?.abort()
+  audioDownload.value?.abort()
   uploadRequestVersion += 1
   listRequestVersion += 1
   authRequestVersion += 1
@@ -1466,7 +1472,7 @@ const resetSessionState = () => {
   resumableFile.value = null
   resumableChunks.value = { done: 0, total: 0 }
   uploading.value = false
-  localStorage.removeItem('user')
+  if (removeUser) localStorage.removeItem('user')
 }
 
 const logout = () => {
@@ -1538,6 +1544,7 @@ watch(
 )
 
 onMounted(() => {
+  window.addEventListener('storage', onExternalSession)
   window.addEventListener('auth-expired', handleAuthExpired)
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('online', handleOnline)
@@ -1559,10 +1566,14 @@ onMounted(() => {
   fetchList({ notify: Boolean(currentUser.value) })
 })
 onUnmounted(() => {
+  clearTimeout(searchTimer)
+  audioDownload.value?.abort()
+  pendingSeek?.abort()
   uploadRequestVersion += 1
   listRequestVersion += 1
   authRequestVersion += 1
   resetWorkspace()
+  window.removeEventListener('storage', onExternalSession)
   window.removeEventListener('auth-expired', handleAuthExpired)
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('online', handleOnline)
@@ -2485,6 +2496,13 @@ body,
   grid-template-columns: 58px 70px minmax(0, 1fr);
   gap: 10px;
   text-align: left;
+}
+.evidence-search-results span.evidence-full {
+  grid-column: 1/-1;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12rem;
+  overflow: auto;
 }
 .evidence-search-results strong {
   color: var(--accent-lime);

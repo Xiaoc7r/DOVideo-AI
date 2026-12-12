@@ -46,7 +46,7 @@ class AgentCheckpointRepositoryTest {
 
     assertNotNull(repository.read(7L, "goal:plan", "key", "plan", AgentState.AgentPlan.class));
     assertEquals(TaskStage.CRITIC_STARTED, repository.readStage(7L, "goal:stage", "key"));
-    assertEquals("CRITIC_STARTED", cache.get("stage"));
+    assertNull(cache.get("stage"), "mutable stages must never be backfilled from an old snapshot");
   }
 
   @Test

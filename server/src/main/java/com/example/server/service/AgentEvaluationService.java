@@ -40,7 +40,15 @@ public class AgentEvaluationService {
             .toList();
 
     Map<String, Object> metrics = new LinkedHashMap<>(evaluate(context, state));
-    metrics.put("userAcceptanceRate", userAcceptanceRate(feedback));
+    AgentFeedback last =
+        feedback.stream().filter(f -> f.rating() != null).reduce((a, b) -> b).orElse(null);
+    metrics.put(
+        "structuredValid",
+        AgentLoopService.isResultValid(
+            state == null ? null : state.result(),
+            new com.example.server.service.mode.ModeRegistry().of(resolvedMode)));
+    metrics.put("userAcceptanceRate", last == null ? null : (last.rating() > 0 ? 1.0 : 0.0));
+    metrics.put("ratingSamples", last == null ? 0 : 1);
     metrics.put("feedbackSamples", feedback.size());
     return metrics;
   }
@@ -48,23 +56,28 @@ public class AgentEvaluationService {
   public Map<String, Object> evaluate(VideoContext context, AgentState state) {
     AnalysisResult result = state == null ? null : state.result();
     Map<String, Object> metrics = new LinkedHashMap<>();
-    metrics.put("structuredValid", structuredValid(result));
+    metrics.put("structuredValid", AgentLoopService.isResultValid(result, null));
+    metrics.put(
+        "criticStatus",
+        state == null || state.critique() == null
+            ? "PENDING"
+            : state.critique().passed() ? "PASSED" : "NEEDS_REVIEW");
+    metrics.put("citationMatchRate", evidenceSupportRate(context, result));
     metrics.put("timestampCoverageRate", timestampCoverageRate(context, result));
     metrics.put("evidenceSupportRate", evidenceSupportRate(context, result));
-    metrics.put("claimEvidenceSupportRate", claimEvidenceSupportRate(context, result));
+    var binding = claimEvidenceSupportRate(context, result);
+    metrics.put("claimEvidenceSupportRate", binding);
+    metrics.put("claimBindingRate", binding);
+    metrics.put(
+        "semanticStatus",
+        binding < 1
+            ? "MISSING_OR_CONTRADICTED"
+            : state == null || state.critique() == null
+                ? "UNVERIFIED"
+                : state.critique().passed() ? "MODEL_REVIEWED" : "NEEDS_REVIEW");
     metrics.put(
         "criticPassed", state != null && state.critique() != null && state.critique().passed());
     return metrics;
-  }
-
-  private boolean structuredValid(AnalysisResult result) {
-    return result != null
-        && result.title() != null
-        && !result.title().isBlank()
-        && result.conclusions() != null
-        && !result.conclusions().isEmpty()
-        && result.evidence() != null
-        && !result.evidence().isEmpty();
   }
 
   private double evidenceSupportRate(VideoContext context, AnalysisResult result) {
@@ -101,12 +114,5 @@ public class AgentEvaluationService {
                                     context, claim, evidence)))
             .count();
     return (double) supported / result.conclusions().size();
-  }
-
-  private double userAcceptanceRate(List<AgentFeedback> feedback) {
-    List<AgentFeedback> rated = feedback.stream().filter(item -> item.rating() != null).toList();
-    if (rated.isEmpty()) return 0;
-    long accepted = rated.stream().filter(item -> item.rating() > 0).count();
-    return (double) accepted / rated.size();
   }
 }

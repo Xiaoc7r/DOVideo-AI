@@ -17,12 +17,12 @@ test('stripThink 处理残留的闭合标签，保留其后的正文', () => {
   assert.equal(stripThink('推理内容</think>正文在此'), '正文在此')
 })
 
-test('stripThink 只有开标签时无法判断边界，保持原样', () => {
-  assert.equal(stripThink('<think>残缺正文在此'), '<think>残缺正文在此')
+test('stripThink 只有开标签时无法判断边界，不展示未闭合推理', () => {
+  assert.equal(stripThink('<think>残缺正文在此'), '未生成可显示的正文')
 })
 
-test('stripThink 整段都是推理时回退原文，避免结果为空', () => {
-  assert.equal(stripThink('<think>全是推理</think>'), '<think>全是推理</think>')
+test('stripThink 整段都是推理时使用明确空状态', () => {
+  assert.equal(stripThink('<think>全是推理</think>'), '未生成可显示的正文')
 })
 
 test('stripThink 无标签时原样返回', () => {
@@ -154,4 +154,8 @@ test('groupSections 把无正文的标题标记为 titleOnly', () => {
   const { sections } = groupSections(parseBlocks('## 苹果发布会亮点解析\n\n## 核心结论\n- 甲'))
   assert.equal(sections[0].titleOnly, true)
   assert.equal(sections[1].titleOnly, false)
+})
+
+test('100 minute timestamps remain clickable', () => {
+  assert.equal(parseInline('[100:00]')[0].type, 'timestamp')
 })

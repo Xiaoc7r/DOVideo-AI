@@ -10,6 +10,11 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 @EnableAsync
 public class ThreadPoolConfig {
 
+  @Bean("importExecutor")
+  public ThreadPoolTaskExecutor importExecutor() {
+    return executor("url-import-", 1, 2, 8);
+  }
+
   @Bean("aiTaskExecutor")
   public ThreadPoolTaskExecutor aiTaskExecutor() {
     return executor("AI-Thread-", 4, 8, 100);

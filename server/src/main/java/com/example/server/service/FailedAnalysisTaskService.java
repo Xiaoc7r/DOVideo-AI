@@ -13,11 +13,8 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.regex.Pattern;
-import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -38,22 +35,14 @@ public class FailedAnalysisTaskService {
   private static final Pattern PREFIXED_SECRET = Pattern.compile("(?i)sk-[A-Za-z0-9_-]{16,}");
 
   private final FailedAnalysisTaskMapper taskMapper;
-  private final RocketMQTemplate rocketMQTemplate;
-  private final StringRedisTemplate redisTemplate;
+  private final AnalysisRuns runs;
   private final TaskEventService taskEventService;
-  private final String analysisTopic;
 
   public FailedAnalysisTaskService(
-      FailedAnalysisTaskMapper taskMapper,
-      RocketMQTemplate rocketMQTemplate,
-      StringRedisTemplate redisTemplate,
-      TaskEventService taskEventService,
-      @Value("${rocketmq.topic.video-analysis:video-analysis-topic}") String analysisTopic) {
-    this.taskMapper = taskMapper;
-    this.rocketMQTemplate = rocketMQTemplate;
-    this.redisTemplate = redisTemplate;
-    this.taskEventService = taskEventService;
-    this.analysisTopic = analysisTopic;
+      FailedAnalysisTaskMapper mapper, AnalysisRuns runs, TaskEventService events) {
+    this.taskMapper = mapper;
+    this.runs = runs;
+    this.taskEventService = events;
   }
 
   public void record(AnalysisTaskMsg message, long attempts, Throwable error) {
@@ -63,7 +52,7 @@ public class FailedAnalysisTaskService {
     // 这里补占位值并按列宽截断：写台账本身失败的话，失败任务就彻底没有排查抓手了。
     task.setMediaId(message.getMediaId() == null ? UNKNOWN_MEDIA_ID : message.getMediaId());
     task.setAction(column(message.getAction(), "UNKNOWN", 32));
-    task.setMode(AnalysisMode.fromNullable(message.getMode()).name());
+    task.setMode(column(message.getMode(), "GENERAL", 32));
     task.setContentHash(column(message.getContentHash(), "unknown", 128));
     task.setUserGoal(column(message.getUserGoal(), "(消息缺少分析目标)", 500));
     task.setAttemptCount((int) attempts);
@@ -79,6 +68,9 @@ public class FailedAnalysisTaskService {
   private boolean isPlaceholderRecord(FailedAnalysisTask task) {
     return task.getMediaId() == null
         || task.getMediaId() == UNKNOWN_MEDIA_ID
+        || task.getUserGoal() == null
+        || task.getUserGoal().isBlank()
+        || "(消息缺少分析目标)".equals(task.getUserGoal())
         || !AnalysisTaskMsg.isSupportedAction(task.getAction());
   }
 
@@ -105,48 +97,23 @@ public class FailedAnalysisTaskService {
       throw new IllegalArgumentException("该记录来自非法任务消息，缺少可重放的原始参数");
     }
 
-    AnalysisMode mode = AnalysisMode.fromNullable(task.getMode());
+    AnalysisMode mode = AnalysisMode.fromRequest(task.getMode());
     String contentHash =
         AnalysisTaskKeys.normalizeContentHash(task.getMediaId(), task.getContentHash());
     String goalDigest = AnalysisTaskKeys.goalDigest(task.getUserGoal(), mode);
     String taskScope = AnalysisTaskKeys.mediaScope(task.getMediaId());
     String activeKey = AnalysisTaskKeys.active(taskScope, goalDigest);
-    Boolean accepted =
-        redisTemplate
-            .opsForValue()
-            .setIfAbsent(activeKey, String.valueOf(task.getMediaId()), ACTIVE_TTL);
-    if (!Boolean.TRUE.equals(accepted)) throw new IllegalArgumentException("相同任务正在处理中");
-
-    boolean dispatched = false;
+    var message =
+        new AnalysisTaskMsg(
+            task.getMediaId(), task.getAction(), contentHash, task.getUserGoal(), mode.name());
     try {
-      redisTemplate.delete(AnalysisTaskKeys.attempts(taskScope, goalDigest));
-      publishReplayStatus(
-          task, mode, TaskStatus.State.QUEUED, TaskStage.MANUAL_REPLAY, "失败任务正在由管理员重新入队");
-      rocketMQTemplate.convertAndSend(
-          analysisTopic,
-          new AnalysisTaskMsg(
-              task.getMediaId(), task.getAction(), contentHash, task.getUserGoal(), mode.name()));
-      dispatched = true;
-      task.setStatus(STATUS_REQUEUED);
-      task.setUpdatedAt(LocalDateTime.now());
-      if (taskMapper.updateById(task) != 1) {
-        throw new IllegalStateException("失败任务重放台账更新失败");
-      }
-    } catch (RuntimeException e) {
-      if (!dispatched) {
-        redisTemplate.delete(activeKey);
-        publishReplayStatus(
-            task, mode, TaskStatus.State.FAILED, TaskStage.DISPATCH_FAILED, "失败任务重新入队失败，请稍后重试");
-      } else {
-        // 消息已发出时保留幂等键，避免台账更新失败诱发重复重放。
-        log.error(
-            "failed_analysis_replay_bookkeeping_failed taskId={} mediaId={}",
-            id,
-            task.getMediaId(),
-            e);
-      }
-      throw e;
+      runs.create(activeKey, message, () -> {}, id);
+    } catch (org.springframework.dao.DuplicateKeyException duplicate) {
+      throw new IllegalArgumentException("相同任务正在处理中");
     }
+    publishReplayStatus(
+        task, mode, TaskStatus.State.QUEUED, TaskStage.MANUAL_REPLAY, "失败任务正在由管理员重新入队");
+    runs.dispatch(message);
   }
 
   private void publishReplayStatus(

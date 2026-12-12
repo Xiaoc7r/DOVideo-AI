@@ -21,6 +21,7 @@ public class MediaProcessRunner {
   private final Semaphore slots;
   private final String threads;
   private final String ffmpeg;
+  private final String ffprobe;
   private final Set<Process> active = new HashSet<>();
   private volatile boolean closed;
 
@@ -35,6 +36,9 @@ public class MediaProcessRunner {
     this.threads = Integer.toString(threads);
     String executable =
         System.getProperty("os.name").startsWith("Windows") ? "ffmpeg.exe" : "ffmpeg";
+    ffprobe =
+        (ffmpegDir.isBlank() ? "" : ffmpegDir + java.io.File.separator)
+            + executable.replace("ffmpeg", "ffprobe");
     ffmpeg = ffmpegDir.isBlank() ? executable : Path.of(ffmpegDir, executable).toString();
   }
 
@@ -47,11 +51,24 @@ public class MediaProcessRunner {
     // FFmpeg has separate input-decoder and output-encoder thread options.
     command.addAll(List.of("-threads", threads, arguments.get(arguments.size() - 1)));
     ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
-    builder.redirectOutput(
+    Path output =
         logPath == null
-            ? ProcessBuilder.Redirect.DISCARD
-            : ProcessBuilder.Redirect.to(logPath.toFile()));
-    if (run(builder, timeout) != 0) throw new IllegalStateException("FFmpeg 执行失败");
+            ? java.nio.file.Files.createTempFile("ffmpeg-diagnostic-", ".log")
+            : logPath;
+    try {
+      builder.redirectOutput(ProcessBuilder.Redirect.to(output.toFile()));
+      if (run(builder, timeout) != 0) {
+        try (var file = new java.io.RandomAccessFile(output.toFile(), "r")) {
+          byte[] tail = new byte[(int) Math.min(8192, file.length())];
+          file.seek(file.length() - tail.length);
+          file.readFully(tail);
+          throw new IllegalStateException(
+              failureReason(new String(tail, java.nio.charset.StandardCharsets.UTF_8)));
+        }
+      }
+    } finally {
+      if (logPath == null) java.nio.file.Files.deleteIfExists(output);
+    }
   }
 
   public int run(ProcessBuilder builder, Duration timeout)
@@ -108,5 +125,55 @@ public class MediaProcessRunner {
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
+  }
+
+  public record Metadata(long durationMs, boolean hasAudio) {}
+
+  public Metadata probe(String input) throws IOException, InterruptedException {
+    Path path = java.nio.file.Files.createTempFile("dovideo-probe-", ".json");
+    try {
+      ProcessBuilder builder =
+          new ProcessBuilder(
+                  ffprobe,
+                  "-v",
+                  "error",
+                  "-show_entries",
+                  "format=duration:stream=codec_type",
+                  "-of",
+                  "json",
+                  input)
+              .redirectError(ProcessBuilder.Redirect.DISCARD)
+              .redirectOutput(path.toFile());
+      if (run(builder, Duration.ofSeconds(45)) != 0)
+        throw new IllegalArgumentException("视频源损坏或无法读取");
+      var data = com.alibaba.fastjson2.JSON.parseObject(java.nio.file.Files.readString(path));
+      var streams = data.getJSONArray("streams");
+      boolean audio = false, video = false;
+      if (streams != null)
+        for (int i = 0; i < streams.size(); i++) {
+          String type = streams.getJSONObject(i).getString("codec_type");
+          video |= "video".equals(type);
+          audio |= "audio".equals(type);
+        }
+      if (!video) throw new IllegalArgumentException("文件没有视频轨");
+      if (data.getJSONObject("format") == null) throw new IllegalArgumentException("视频时长不可用");
+      double duration = data.getJSONObject("format").getDoubleValue("duration");
+      if (!Double.isFinite(duration) || duration <= 0) throw new IllegalArgumentException("视频时长无效");
+      return new Metadata(Math.max(1, Math.round(duration * 1000)), audio);
+    } finally {
+      java.nio.file.Files.deleteIfExists(path);
+    }
+  }
+
+  static String failureReason(String tail) {
+    String message = tail.toLowerCase(java.util.Locale.ROOT);
+    if (message.contains("no space left")) return "媒体处理磁盘空间不足";
+    if (message.contains("invalid data found") || message.contains("moov atom not found"))
+      return "视频损坏或容器格式无效";
+    if (message.contains("does not contain any stream") || message.contains("matches no streams"))
+      return "源文件缺少所需的音视频轨道";
+    if (message.contains("unknown encoder") || message.contains("decoder not found"))
+      return "当前 FFmpeg 缺少所需的编解码器";
+    return "FFmpeg 无法处理媒体，请检查源文件和编码";
   }
 }

@@ -8,7 +8,6 @@ import java.time.Duration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -23,12 +22,23 @@ public class TranscriptionTaskService {
   private final StringRedisTemplate redisTemplate;
   private final TaskEventService taskEventService;
 
+  private final org.springframework.jdbc.core.JdbcTemplate db;
+  private final org.redisson.api.RedissonClient locks;
+  private final org.springframework.core.task.TaskExecutor worker;
+
   public TranscriptionTaskService(
+      org.springframework.jdbc.core.JdbcTemplate db,
+      org.redisson.api.RedissonClient locks,
+      @org.springframework.beans.factory.annotation.Qualifier("aiTaskExecutor")
+          org.springframework.core.task.TaskExecutor worker,
       MediaFileMapper mediaFileMapper,
       VideoTranscriptionService videoTranscriptionService,
       MediaService mediaService,
       StringRedisTemplate redisTemplate,
       TaskEventService taskEventService) {
+    this.db = db;
+    this.locks = locks;
+    this.worker = worker;
     this.mediaFileMapper = mediaFileMapper;
     this.videoTranscriptionService = videoTranscriptionService;
     this.mediaService = mediaService;
@@ -37,25 +47,68 @@ public class TranscriptionTaskService {
   }
 
   public boolean queue(Long mediaId) {
-    Boolean accepted = redisTemplate.opsForValue().setIfAbsent(activeKey(mediaId), "1", ACTIVE_TTL);
-    if (!Boolean.TRUE.equals(accepted)) return false;
+    try {
+      db.update("INSERT INTO transcription_jobs(media_id) VALUES(?)", mediaId);
+    } catch (org.springframework.dao.DuplicateKeyException duplicate) {
+      return false;
+    }
     setState(mediaId, TaskStatus.State.QUEUED, ACTIVE_TTL);
     taskEventService.publishTranscription(
         mediaId, TaskStatus.of(TaskStatus.State.QUEUED, "文字提取任务已排队"), TaskStage.QUEUED);
     return true;
   }
 
-  @Async("aiTaskExecutor")
+  private final java.util.Set<Long> submitted = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+  @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 2000)
+  public void recover() {
+    for (Long id :
+        db.queryForList(
+            "SELECT media_id FROM transcription_jobs ORDER BY created_at LIMIT 20", Long.class)) {
+      if (!submitted.add(id)) continue;
+      try {
+        worker.execute(
+            () -> {
+              try {
+                var lock = locks.getLock("lock:transcription:" + id);
+                if (!lock.tryLock()) return;
+                try {
+                  if (outstanding(id)) transcribe(id);
+                } finally {
+                  lock.unlock();
+                }
+              } finally {
+                submitted.remove(id);
+              }
+            });
+      } catch (org.springframework.core.task.TaskRejectedException busy) {
+        submitted.remove(id);
+        break;
+      }
+    }
+  }
+
+  private boolean outstanding(Long id) {
+    return !db.queryForList("SELECT 1 FROM transcription_jobs WHERE media_id=?", Integer.class, id)
+        .isEmpty();
+  }
+
   public void transcribe(Long mediaId) {
     try {
       MediaFile mediaFile = mediaFileMapper.selectById(mediaId);
       if (mediaFile == null) return;
+      try {
+        redisTemplate.delete(stateKey(mediaId) + ":partial");
+      } catch (RuntimeException e) {
+        log.warn("partial_transcription_cleanup_failed mediaId={}", mediaId, e);
+      }
       setState(mediaId, TaskStatus.State.PROCESSING, ACTIVE_TTL);
       taskEventService.publishTranscription(
           mediaId, TaskStatus.of(TaskStatus.State.PROCESSING, "正在识别视频语音"), TaskStage.ASR);
       String transcript =
           videoTranscriptionService.transcribe(
               mediaService.readableSource(mediaFile.getFilePath()));
+      if (transcript == null || transcript.isBlank()) throw new IllegalStateException("没有提取到文字");
       MediaFile update = new MediaFile();
       update.setId(mediaId);
       update.setTranscriptText(transcript);
@@ -67,29 +120,45 @@ public class TranscriptionTaskService {
       taskEventService.publishTranscription(
           mediaId, TaskStatus.completed(transcript), TaskStage.COMPLETED);
       log.info("transcription_completed mediaId={}", mediaId);
+    } catch (SegmentedTranscriptionService.IncompleteTranscript partial) {
+      String preview = partial.display();
+      try {
+        redisTemplate
+            .opsForValue()
+            .set(stateKey(mediaId) + ":partial", preview, Duration.ofHours(1));
+      } catch (RuntimeException e) {
+        log.warn("partial_transcription_cache_failed mediaId={}", mediaId, e);
+      }
+      setState(mediaId, TaskStatus.State.FAILED, Duration.ofHours(1));
+      taskEventService.publishTranscription(
+          mediaId,
+          new TaskStatus(TaskStatus.State.FAILED, preview, "部分转写未完成，可重新提取"),
+          TaskStage.FAILED);
     } catch (Exception e) {
       setState(mediaId, TaskStatus.State.FAILED, Duration.ofHours(1));
       taskEventService.publishTranscription(
           mediaId, TaskStatus.of(TaskStatus.State.FAILED, "文字提取失败，请稍后重试"), TaskStage.FAILED);
       log.error("transcription_failed mediaId={}", mediaId, e);
     } finally {
+      db.update("DELETE FROM transcription_jobs WHERE media_id=?", mediaId);
       clearActive(mediaId);
     }
   }
 
-  public void rejectQueued(Long mediaId) {
-    clearActive(mediaId);
-    setState(mediaId, TaskStatus.State.FAILED, Duration.ofMinutes(10));
-    taskEventService.publishTranscription(
-        mediaId, TaskStatus.of(TaskStatus.State.FAILED, "任务队列已满，请稍后重试"), TaskStage.DISPATCH_FAILED);
-  }
-
   public TaskStatus status(MediaFile mediaFile) {
+    if (outstanding(mediaFile.getId())) {
+      return TaskStatus.of(TaskStatus.State.PROCESSING, "文字提取已排队或执行中");
+    }
     boolean hasTranscript =
         mediaFile.getTranscriptText() != null && !mediaFile.getTranscriptText().isBlank();
     String stateValue;
     try {
       stateValue = redisTemplate.opsForValue().get(stateKey(mediaFile.getId()));
+      if ("FAILED".equals(stateValue)) {
+        String preview = redisTemplate.opsForValue().get(stateKey(mediaFile.getId()) + ":partial");
+        if (preview != null)
+          return new TaskStatus(TaskStatus.State.FAILED, preview, "部分转写未完成，可重新提取");
+      }
       if ((TaskStatus.State.QUEUED.name().equals(stateValue)
               || TaskStatus.State.PROCESSING.name().equals(stateValue))
           && Boolean.TRUE.equals(redisTemplate.hasKey(activeKey(mediaFile.getId())))) {
@@ -102,6 +171,11 @@ public class TranscriptionTaskService {
       log.warn("transcription_state_read_failed_using_saved_text mediaId={}", mediaFile.getId(), e);
       return TaskStatus.completed(mediaFile.getTranscriptText());
     }
+    if ("FAILED".equals(stateValue))
+      return new TaskStatus(
+          TaskStatus.State.FAILED,
+          hasTranscript ? mediaFile.getTranscriptText() : null,
+          hasTranscript ? "本次转写失败，已保留上次文字" : "文字提取失败，请稍后重试");
     if (hasTranscript) {
       return TaskStatus.completed(mediaFile.getTranscriptText());
     }

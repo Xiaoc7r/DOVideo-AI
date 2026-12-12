@@ -141,7 +141,15 @@ public class AgentLoopService {
     if (state.result() != null && state.critique() == null && state.round() > 0) {
       telemetry.incrementCurrent("criticCheckpointResumes", 1);
       checkBudget(runStartedNanos, "Executor Checkpoint");
-      state = critiqueRound(mediaId, relevantContext, plan, state.result(), state.round(), profile);
+      state =
+          critiqueRound(
+              mediaId,
+              relevantContext,
+              plan,
+              state.result(),
+              state.round(),
+              profile,
+              runStartedNanos);
       if (!state.critique().passed() && state.round() < maxRounds) {
         relevantContext =
             contextForRetry(mediaId, context, relevantContext, state.critique(), profile);
@@ -149,7 +157,9 @@ public class AgentLoopService {
       }
     }
 
-    for (int round = state.round() + 1; round <= maxRounds; round++) {
+    for (int round = state.round() + 1;
+        round <= maxRounds && (state.critique() == null || !state.critique().passed());
+        round++) {
       checkBudget(runStartedNanos, "Agent Round " + round);
       state =
           executeRound(
@@ -217,7 +227,7 @@ public class AgentLoopService {
           TaskStage.EXECUTOR_COMPLETED);
     }
     checkBudget(runStartedNanos, "Executor");
-    return critiqueRound(mediaId, context, plan, result, round, profile);
+    return critiqueRound(mediaId, context, plan, result, round, profile, runStartedNanos);
   }
 
   private AgentState critiqueRound(
@@ -226,7 +236,8 @@ public class AgentLoopService {
       AgentState.AgentPlan plan,
       AnalysisResult result,
       int round,
-      ModeProfile profile) {
+      ModeProfile profile,
+      long runStartedNanos) {
     publishStage(
         mediaId,
         context.userGoal(),
@@ -236,6 +247,7 @@ public class AgentLoopService {
     AgentState.CriticResult critique =
         normalizeCritique(
             deepSeekUtils.critique(context, plan, result, criticInstruction(profile)));
+    checkBudget(runStartedNanos, "Critic");
     critique = enforceStructureBounds(result, critique, profile);
     critique = enforceEvidenceBounds(context, result, critique);
     telemetry.incrementCurrent("criticRounds", 1);
@@ -298,13 +310,14 @@ public class AgentLoopService {
     }
   }
 
-  private boolean isResultValid(AnalysisResult result, ModeProfile profile) {
+  static boolean isResultValid(AnalysisResult result, ModeProfile profile) {
     boolean commonFieldsValid =
         result != null
             && result.title() != null
             && !result.title().isBlank()
             && result.conclusions() != null
             && !result.conclusions().isEmpty()
+            && result.conclusions().stream().noneMatch(String::isBlank)
             && result.evidence() != null
             && !result.evidence().isEmpty();
     if (!commonFieldsValid || profile == null || profile.requiredSectionKeys().isEmpty()) {
@@ -317,11 +330,13 @@ public class AgentLoopService {
                     section != null
                         && section.key() != null
                         && !section.key().isBlank()
-                        && !section.items().isEmpty())
+                        && section.items().stream().anyMatch(item -> !item.isBlank())
+                        && !section.title().isBlank())
             .map(section -> section.key().trim())
             .distinct()
             .toList();
-    return presentKeys.containsAll(profile.requiredSectionKeys());
+    return presentKeys.size() == result.sections().size()
+        && presentKeys.containsAll(profile.requiredSectionKeys());
   }
 
   private AgentState.CriticResult enforceEvidenceBounds(
@@ -350,7 +365,13 @@ public class AgentLoopService {
           new AgentState.CriticResult(
               false, List.of("重新检查目标覆盖、结构完整性和证据绑定"), List.of(), List.of(), List.of());
     }
-    if (result == null || result.evidence() == null || result.evidence().isEmpty()) return critique;
+    if (result == null || result.evidence() == null || result.evidence().isEmpty())
+      return new AgentState.CriticResult(
+          false,
+          List.of("请补充可核验的时间戳证据"),
+          critique.missingRequirements(),
+          critique.unsupportedClaims(),
+          critique.requiredTimestamps());
     List<AnalysisResult.Evidence> invalidEvidence =
         result.evidence().stream()
             .filter(evidence -> !evidenceVerificationService.supported(context, evidence))
@@ -464,6 +485,7 @@ public class AgentLoopService {
       }
       return revisedPlan;
     } catch (RuntimeException e) {
+      AgentExecutionBudget.propagateCancellation(e);
       telemetry.incrementCurrent("planRevisionFallbacks", 1);
       log.warn("agent_replan_failed mediaId={}, fallback to current plan", mediaId, e);
       return currentPlan;
@@ -489,7 +511,8 @@ public class AgentLoopService {
                             && section.key() != null
                             && !section.key().isBlank()
                             && section.items() != null
-                            && !section.items().isEmpty())
+                            && section.items().stream().anyMatch(item -> !item.isBlank())
+                            && !section.title().isBlank())
                 .map(section -> section.key().trim())
                 .distinct()
                 .toList();

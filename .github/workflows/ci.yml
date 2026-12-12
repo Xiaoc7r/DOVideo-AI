@@ -17,12 +17,53 @@ jobs:
         run: |
           bash -n scripts/dev-up.sh
           docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example --profile vector config --quiet
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
           cache: maven
-      - run: ./mvnw verify
+      - name: Verify Java and business coverage
+        run: |
+          ./mvnw --version || { sleep 5; ./mvnw --version; } || { sleep 15; ./mvnw --version; }
+          ./mvnw -B org.jacoco:jacoco-maven-plugin:0.8.13:prepare-agent verify org.jacoco:jacoco-maven-plugin:0.8.13:report
+          python3 ../scripts/check-coverage.py target/site/jacoco/jacoco.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jacoco
+          path: server/target/site/jacoco/
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0.43
+        env:
+          MYSQL_DATABASE: dovideo_ci
+          MYSQL_ROOT_PASSWORD: ci-only
+          MYSQL_ROOT_HOST: "%"
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping --silent"
+          --health-interval=5s --health-timeout=4s --health-retries=25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: |
+          ./mvnw --version || { sleep 5; ./mvnw --version; } || { sleep 15; ./mvnw --version; }
+          ./mvnw -B test -Dtest=InfrastructureSmokeTest
+        working-directory: server
+        env:
+          DOVIDEO_IT_PORT: ${{ job.services.mysql.ports[3306] }}
+          DOVIDEO_IT_PASSWORD: ci-only
+          DOVIDEO_MEDIA_IT: "1"
 
   frontend:
     runs-on: ubuntu-latest

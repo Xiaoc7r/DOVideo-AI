@@ -26,6 +26,9 @@ class TranscriptionTaskServiceTest {
     media.setTranscriptText("saved transcript");
     TranscriptionTaskService service =
         new TranscriptionTaskService(
+            mock(org.springframework.jdbc.core.JdbcTemplate.class),
+            mock(org.redisson.api.RedissonClient.class),
+            mock(org.springframework.core.task.TaskExecutor.class),
             mock(MediaFileMapper.class),
             mock(VideoTranscriptionService.class),
             mock(MediaService.class),
@@ -49,6 +52,9 @@ class TranscriptionTaskServiceTest {
     media.setTranscriptText("previous transcript");
     TranscriptionTaskService service =
         new TranscriptionTaskService(
+            mock(org.springframework.jdbc.core.JdbcTemplate.class),
+            mock(org.redisson.api.RedissonClient.class),
+            mock(org.springframework.core.task.TaskExecutor.class),
             mock(MediaFileMapper.class),
             mock(VideoTranscriptionService.class),
             mock(MediaService.class),
@@ -82,7 +88,16 @@ class TranscriptionTaskServiceTest {
     when(transcriber.transcribe("readable")).thenReturn("new transcript");
     when(mapper.updateById(any(MediaFile.class))).thenReturn(1);
 
-    new TranscriptionTaskService(mapper, transcriber, media, redis, events).transcribe(7L);
+    new TranscriptionTaskService(
+            mock(org.springframework.jdbc.core.JdbcTemplate.class),
+            mock(org.redisson.api.RedissonClient.class),
+            mock(org.springframework.core.task.TaskExecutor.class),
+            mapper,
+            transcriber,
+            media,
+            redis,
+            events)
+        .transcribe(7L);
 
     ArgumentCaptor<MediaFile> update = ArgumentCaptor.forClass(MediaFile.class);
     verify(mapper).updateById(update.capture());
@@ -104,7 +119,14 @@ class TranscriptionTaskServiceTest {
     TaskEventService events = mock(TaskEventService.class);
     TranscriptionTaskService service =
         new TranscriptionTaskService(
-            mapper, mock(VideoTranscriptionService.class), mock(MediaService.class), redis, events);
+            mock(org.springframework.jdbc.core.JdbcTemplate.class),
+            mock(org.redisson.api.RedissonClient.class),
+            mock(org.springframework.core.task.TaskExecutor.class),
+            mapper,
+            mock(VideoTranscriptionService.class),
+            mock(MediaService.class),
+            redis,
+            events);
 
     assertDoesNotThrow(() -> service.transcribe(7L));
     verify(redis).delete("transcription:active:7");

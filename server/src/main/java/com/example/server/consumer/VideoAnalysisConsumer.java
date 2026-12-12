@@ -50,6 +50,7 @@ public class VideoAnalysisConsumer
   /** cause 链遍历深度上限，防御异常自引用导致的死循环。 */
   private static final int MAX_CAUSE_DEPTH = 16;
 
+  private final com.example.server.service.AnalysisRuns runs;
   private final AiService aiService;
   private final RedissonClient redissonClient;
   private final StringRedisTemplate redisTemplate;
@@ -62,6 +63,7 @@ public class VideoAnalysisConsumer
   private final int workerConcurrency;
 
   public VideoAnalysisConsumer(
+      com.example.server.service.AnalysisRuns runs,
       AiService aiService,
       RedissonClient redissonClient,
       StringRedisTemplate redisTemplate,
@@ -75,6 +77,7 @@ public class VideoAnalysisConsumer
       @Value("${rocketmq.consumer.concurrency:2}") int workerConcurrency) {
     if (workerConcurrency < 1)
       throw new IllegalArgumentException("Worker concurrency must be positive");
+    this.runs = runs;
     this.aiService = aiService;
     this.redissonClient = redissonClient;
     this.redisTemplate = redisTemplate;
@@ -109,7 +112,7 @@ public class VideoAnalysisConsumer
     String taskScope = AnalysisTaskKeys.mediaScope(mediaId);
     String lockKey = AnalysisTaskKeys.lock(taskScope, goalDigest);
     String activeKey = AnalysisTaskKeys.active(taskScope, goalDigest);
-    String completedKey = AnalysisTaskKeys.completed(contentHash, goalDigest);
+    String completedKey = AnalysisTaskKeys.completed(taskScope, goalDigest);
     String attemptsKey = AnalysisTaskKeys.attempts(taskScope, goalDigest);
     RLock lock = redissonClient.getLock(lockKey);
     RLock contentLock =
@@ -126,20 +129,21 @@ public class VideoAnalysisConsumer
         log.info("video_analysis_skipped mediaId={} acquired={}", mediaId, acquired);
         return;
       }
+      if (msg.getRunId() != null) {
+        attempt = runs.begin(activeKey, msg.getRunId());
+        if (attempt == 0) return;
+      } else {
+        if (runs.active(activeKey)) return;
+        Long count = redisTemplate.opsForValue().increment(attemptsKey);
+        attempt = count == null ? 1 : count;
+        redisTemplate.expire(attemptsKey, ACTIVE_TTL);
+      }
+      if (!mediaService.exists(mediaId)) return;
+      if (attempt > MAX_DELIVERY_ATTEMPTS) throw new IllegalStateException("执行次数已达上限");
       if (contentLock != null) {
-        // A distinct media record needs its own result and terminal event. Wait for
-        // the shared result instead of ACKing a task that has never been processed.
-        // No explicit lease: Redisson's watchdog covers the long video operation.
-        contentLock.lockInterruptibly();
-        contentAcquired = true;
+        contentAcquired = contentLock.tryLock(30, java.util.concurrent.TimeUnit.SECONDS);
+        if (!contentAcquired) throw new IllegalStateException("等待共享内容超时");
       }
-      if (!mediaService.exists(mediaId)) {
-        log.info("video_analysis_discarded_deleted_media mediaId={}", mediaId);
-        return;
-      }
-      Long currentAttempt = redisTemplate.opsForValue().increment(attemptsKey);
-      attempt = currentAttempt == null ? 1 : currentAttempt;
-      redisTemplate.expire(attemptsKey, ACTIVE_TTL);
       taskEventService.publishAnalysis(
           mediaId,
           msg.getUserGoal(),
@@ -187,18 +191,28 @@ public class VideoAnalysisConsumer
         }
       }
       saveStage(mediaId, msg.getUserGoal(), mode, TaskStage.CONSUMING);
-      aiService.asyncAnalyze(mediaId, msg.getUserGoal(), mode);
-      if (msg.isRevision()) {
-        checkpointService.completeStagedRevision(mediaId, msg.getUserGoal(), mode);
+      long left =
+          msg.getDeadlineEpochMs() > 0
+              ? msg.getDeadlineEpochMs() - System.currentTimeMillis()
+              : 4500000;
+      if (left <= 0) throw new AgentLoopService.BudgetExceededException("任务已超过总时限");
+      try (var budget = com.example.server.service.AgentExecutionBudget.open(left)) {
+        aiService.asyncAnalyze(mediaId, msg.getUserGoal(), mode);
       }
+
       if (!mediaService.exists(mediaId)) {
         mediaService.purgeRuntimeArtifacts(mediaId);
         log.info("video_analysis_cleanup_after_media_deleted mediaId={}", mediaId);
         return;
       }
-      redisTemplate.opsForValue().set(completedKey, String.valueOf(mediaId), Duration.ofDays(7));
+
       AgentState completed = checkpointService.loadResult(mediaId, msg.getUserGoal(), mode);
-      if (completed != null && completed.result() != null) {
+      if (completed == null || completed.result() == null)
+        throw new IllegalStateException("分析结束但结果未持久化");
+      if (msg.isRevision())
+        checkpointService.completeStagedRevision(mediaId, msg.getUserGoal(), mode);
+      redisTemplate.opsForValue().set(completedKey, String.valueOf(mediaId), Duration.ofDays(7));
+      {
         taskEventService.publishAnalysis(
             mediaId, msg.getUserGoal(), mode, TaskStatus.completed(completed), TaskStage.COMPLETED);
       }
@@ -206,7 +220,8 @@ public class VideoAnalysisConsumer
       Thread.currentThread().interrupt();
       retrying = true;
       throw new IllegalStateException("等待共享分析结果时被中断，交由消息队列重试", e);
-    } catch (AgentLoopService.BudgetExceededException e) {
+    } catch (AgentLoopService.BudgetExceededException
+        | com.example.server.service.AgentExecutionBudget.DeadlineExceededException e) {
       saveStage(mediaId, msg.getUserGoal(), mode, TaskStage.BUDGET_EXHAUSTED);
       taskEventService.publishAnalysis(
           mediaId,
@@ -223,7 +238,7 @@ public class VideoAnalysisConsumer
       if (!permanent && acquired && attempt > 0 && attempt < MAX_DELIVERY_ATTEMPTS) {
         // 重试期间 active 不能掉，不然前端会以为任务结束，又塞进来一份相同工作。
         retrying = true;
-        redisTemplate.expire(activeKey, ACTIVE_TTL);
+        if (msg.getRunId() == null) redisTemplate.expire(activeKey, ACTIVE_TTL);
         saveStage(mediaId, msg.getUserGoal(), mode, TaskStage.RETRYING);
         taskEventService.publishAnalysis(
             mediaId,
@@ -271,7 +286,10 @@ public class VideoAnalysisConsumer
     } finally {
       if (acquired) {
         try {
-          if (!retrying) redisTemplate.delete(java.util.List.of(activeKey, attemptsKey));
+          if (!retrying && attempt > 0) {
+            if (msg.getRunId() != null) runs.finish(msg.getRunId());
+            else redisTemplate.delete(java.util.List.of(activeKey, attemptsKey));
+          }
         } catch (RuntimeException cleanupError) {
           // A transient cache failure must not skip unlock: the watchdog would keep
           // renewing this lock and prevent later consumers from making progress.
@@ -292,6 +310,11 @@ public class VideoAnalysisConsumer
     if (msg == null) return "消息体为空";
     if (msg.getMediaId() == null) return "缺少 mediaId";
     if (msg.getUserGoal() == null || msg.getUserGoal().isBlank()) return "缺少分析目标";
+    try {
+      AnalysisMode.fromRequest(msg.getMode());
+    } catch (IllegalArgumentException e) {
+      return "未知分析模式";
+    }
     if (!msg.hasSupportedAction()) return "不支持的 action=" + msg.getAction();
     return null;
   }
@@ -329,7 +352,8 @@ public class VideoAnalysisConsumer
       // 等依赖恢复后再收敛。同时不清理幂等键，任务对用户仍保持“处理中”而不是凭空消失。
       throw new IllegalStateException("毒消息无法收敛：失败台账与失败主题均不可用，拒绝确认以避免消息丢失", error);
     }
-    releasePoisonTaskState(msg);
+    if (msg.getRunId() != null) runs.finish(msg.getRunId());
+    else releasePoisonTaskState(msg);
   }
 
   /**
