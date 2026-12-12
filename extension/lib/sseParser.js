@@ -50,6 +50,7 @@ export function isTerminalTaskEvent(event) {
 
 /** 消费到终态或取消；释放 reader 前取消流，避免结束后仍占用连接。 */
 export async function consumeTaskStream(body, onEvent, signal, idleMs = 45000) {
+  let lastSequence = 0
   const reader = body.getReader()
   const decoder = new TextDecoder()
   const parser = createSseFrameParser()
@@ -68,6 +69,8 @@ export async function consumeTaskStream(body, onEvent, signal, idleMs = 45000) {
       const text = decoder.decode(value, { stream: !done })
       for (const event of parser.events(text)) {
         if (signal.aborted) return false
+        if (event.sequence > 0 && event.sequence <= lastSequence) continue
+        if (event.sequence > 0) lastSequence = event.sequence
         await onEvent(event)
         if (isTerminalTaskEvent(event)) return true
       }

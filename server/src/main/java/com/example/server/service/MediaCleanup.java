@@ -34,6 +34,7 @@ public class MediaCleanup {
           "INSERT INTO media_cleanup(media_id,paths) VALUES(?,?)",
           id,
           json.writeValueAsString(paths));
+      db.update("DELETE FROM agent_checkpoints WHERE media_id=?", id);
       db.update("DELETE FROM transcription_jobs WHERE media_id=?", id);
       db.update("DELETE FROM failed_analysis_tasks WHERE media_id=?", id);
     } catch (com.fasterxml.jackson.core.JsonProcessingException e) {

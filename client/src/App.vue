@@ -231,7 +231,7 @@
       </section>
 
       <button v-if="audioDownload" class="cyber-btn" @click="audioDownload.abort()">
-        取消音频下载
+        取消音频下载 {{ audioBytes ? formatBytes(audioBytes) : '' }}
       </button>
       <section v-if="list.length > 0 || searchQuery" class="workspace-section">
         <div class="section-header">
@@ -495,11 +495,12 @@
                     :key="`${hit.startMs}-${hit.endMs}`"
                     type="button"
                     :title="hit.snippet || '该时间段暂无可展示文本'"
-                    @click="seekToEvidence(hit.startMs)"
+                    @click="focusEvidence(hit)"
                   >
                     <strong>{{ formatEvidenceTime(hit.startMs) }}</strong>
                     <small>{{ hit.source || '视频证据' }}</small>
                     <span>{{ hit.snippet || '该时间段暂无可展示文本' }}</span>
+                    <span v-if="hit.expanded" class="evidence-full">{{ hit.expanded }}</span>
                   </button>
                 </div>
               </div>
@@ -580,7 +581,13 @@
                     >
                     <span
                       >Critic
-                      {{ sidebar.evaluation.criticPassed ? '通过' : '未通过，请核验' }}</span
+                      {{
+                        sidebar.evaluation.criticPassed
+                          ? '通过'
+                          : sidebar.evaluation.criticStatus === 'PENDING'
+                            ? '待校验'
+                            : '未通过，请核验'
+                      }}</span
                     >
                   </div>
                 </div>
@@ -656,6 +663,7 @@
 </template>
 
 <script setup>
+import { useAudioDownload } from './useAudioDownload.js'
 import { importVideo } from '../../extension/lib/linkImport.js'
 import AuthDialog from './components/AuthDialog.vue'
 import { computed, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
@@ -1188,6 +1196,28 @@ const seekEvidence = (event) => {
   seekVideo(Number(link.getAttribute('href').split('=')[1]))
 }
 
+const focusEvidence = async (hit) => {
+  seekToEvidence(hit.startMs)
+  if (hit.expanded || hit.fetching) return
+  const id = sidebar.value.mediaId
+  hit.fetching = true
+  try {
+    let detail = hit
+    if (!DEMO_MODE) {
+      const response = await apiRequest(
+        '/analysis/evidence-detail?' + new URLSearchParams({ id, startMs: hit.startMs }),
+      )
+      if (!response.ok) return
+      detail = await response.json()
+    }
+    if (id === sidebar.value.mediaId && sidebar.value.evidenceResults.includes(hit))
+      hit.expanded = [detail.transcript, ...(detail.ocrTexts || [])].filter(Boolean).join('\n')
+  } catch {
+    /* The original snippet remains available offline. */
+  } finally {
+    hit.fetching = false
+  }
+}
 const seekToEvidence = (timestampMs) => seekVideo(Number(timestampMs) / 1000)
 const formatEvidenceTime = (timestampMs) => {
   const seconds = Math.max(0, Math.floor(Number(timestampMs) / 1000))
@@ -1301,51 +1331,7 @@ const deleteItem = async (item) => {
   }
 }
 
-const audioDownload = ref(null)
-const downloadAudio = async (item) => {
-  if (DEMO_MODE) {
-    showMsg(`演示模式：${item.filename} 音频已准备`)
-    return
-  }
-  let fileName = item.filename || 'audio.mp3'
-  fileName = fileName.replace(/\.[^/.]+$/, '') + '.mp3'
-  audioDownload.value?.abort()
-  const controller = new AbortController()
-  audioDownload.value = controller
-  try {
-    const handle = window.showSaveFilePicker
-      ? await window.showSaveFilePicker({ suggestedName: fileName })
-      : null
-    showMsg('正在转码并下载...')
-    const res = await apiRequest(`/analysis/download?id=${item.id}`, {
-      signal: controller.signal,
-      timeoutMs: 600000,
-    })
-    // 失败时后端返回的是 JSON 信封，api.js 会把 message 解包给 text()，
-    // 这里读出来向上抛，避免把“视频不存在 / 无权访问 / 转码失败”统一显示成同一句话。
-    if (!res.ok) throw new Error((await res.text()) || '请稍后重试')
-    if (handle && res.body) {
-      await res.body.pipeTo(await handle.createWritable(), { signal: controller.signal })
-      showMsg('下载完成')
-      return
-    }
-    const blob = await res.blob()
-    const downloadUrl = window.URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = downloadUrl
-    link.download = fileName
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    window.URL.revokeObjectURL(downloadUrl)
-    showMsg('✅ 下载完成')
-  } catch (e) {
-    if (e.name !== 'AbortError') showMsg('音频下载失败：' + (e?.message || '请稍后重试'), true)
-  } finally {
-    if (audioDownload.value === controller) audioDownload.value = null
-  }
-}
-
+const { audioBytes, audioDownload, downloadAudio } = useAudioDownload(showMsg, DEMO_MODE)
 const restoreFocus = (element) => {
   if (element?.isConnected && typeof element.focus === 'function') element.focus()
 }
@@ -2510,6 +2496,13 @@ body,
   grid-template-columns: 58px 70px minmax(0, 1fr);
   gap: 10px;
   text-align: left;
+}
+.evidence-search-results span.evidence-full {
+  grid-column: 1/-1;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12rem;
+  overflow: auto;
 }
 .evidence-search-results strong {
   color: var(--accent-lime);

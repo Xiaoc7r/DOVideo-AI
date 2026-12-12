@@ -25,11 +25,15 @@ public class VideoEvidenceRetrievalService {
   private final QdrantVectorStore vectorStore;
   private final AgentTelemetry telemetry;
 
+  private final VectorRepair repair;
+
   public VideoEvidenceRetrievalService(
+      VectorRepair repair,
       DeepSeekUtils deepSeekUtils,
       EmbeddingUtils embeddingUtils,
       QdrantVectorStore vectorStore,
       AgentTelemetry telemetry) {
+    this.repair = repair;
     this.deepSeekUtils = deepSeekUtils;
     this.embeddingUtils = embeddingUtils;
     this.vectorStore = vectorStore;
@@ -77,20 +81,14 @@ public class VideoEvidenceRetrievalService {
         .toList();
   }
 
-  private final java.util.Set<Long> missing = java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-  public void repair(Long mediaId, List<VideoChunk> chunks) {
-    if (missing.remove(mediaId)) index(mediaId, chunks);
-  }
-
   public void index(Long mediaId, List<VideoChunk> chunks) {
     try {
       int written = vectorStore.upsert(mediaId, chunks);
-      missing.remove(mediaId);
+      if (written > 0) repair.complete(mediaId);
       telemetry.incrementCurrent("vectorStoreWrites", written);
       telemetry.incrementCurrent("vectorStoreSkipped", chunks.size() - written);
     } catch (RuntimeException e) {
-      if (missing.size() < 10000) missing.add(mediaId);
+
       AgentExecutionBudget.propagateCancellation(e);
       // 向量库挂了仍可走内存向量和关键词，别让检索基础设施拖垮分析主链路。
       telemetry.incrementCurrent("vectorStoreFallbacks", 1);

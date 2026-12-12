@@ -17,6 +17,7 @@ jobs:
         run: |
           bash -n scripts/dev-up.sh
           docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example --profile vector config --quiet
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

@@ -185,3 +185,23 @@ test('silent stream is cancelled on idle timeout', async () => {
   )
   assert.equal(cancelled, true)
 })
+
+test('stale terminal delivery cannot close a newer run', async () => {
+  const received = []
+  const stream = new ReadableStream({
+    start(c) {
+      for (const event of [
+        { sequence: 7, runId: 'new', state: 'PROCESSING' },
+        { sequence: 6, runId: 'old', state: 'COMPLETED' },
+        { sequence: 8, runId: 'new', state: 'COMPLETED' },
+      ])
+        c.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n'))
+      c.close()
+    },
+  })
+  assert.equal(
+    await consumeTaskStream(stream, (e) => received.push(e.sequence), new AbortController().signal),
+    true,
+  )
+  assert.deepEqual(received, [7, 8])
+})

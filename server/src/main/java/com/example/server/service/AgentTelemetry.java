@@ -56,11 +56,12 @@ public class AgentTelemetry {
               });
     }
     String traceId = UUID.randomUUID().toString();
-    traces.put(traceId, new TraceData(traceId, taskId, goalDigest, taskKey));
-    running.put(traceId, traces.get(traceId));
+    var data = new TraceData(traceId, taskId, goalDigest, taskKey);
+    traces.put(traceId, data);
+    running.put(traceId, data);
     latestTraceByTask.put(taskKey, traceId);
     currentTrace.set(traceId);
-    persist(traces.get(traceId));
+    persist(data, true);
     log.info("agent_trace traceId={} taskId={} stage=START status=SUCCESS", traceId, taskId);
     return traceId;
   }
@@ -80,7 +81,7 @@ public class AgentTelemetry {
 
   public void flush(String traceId) {
     TraceData trace = find(traceId);
-    if (trace != null) persist(trace);
+    if (trace != null) persist(trace, false);
   }
 
   public void stage(String traceId, String stage, long startedNanos, boolean success) {
@@ -97,7 +98,7 @@ public class AgentTelemetry {
         stage,
         durationMs,
         success ? "SUCCESS" : "FAILED");
-    persist(trace);
+    persist(trace, false);
   }
 
   public void increment(String traceId, String metric, long amount) {
@@ -212,23 +213,26 @@ public class AgentTelemetry {
     running.values().removeIf(t -> t.taskId.equals(taskId));
   }
 
-  private void persist(TraceData trace) {
-    try {
-      redisTemplate
-          .opsForValue()
-          .set(
-              traceKey(trace.traceId),
-              objectMapper.writeValueAsString(trace.snapshot()),
-              TRACE_TTL);
-      String ids = traceIndexKey(trace.taskId) + ":ids";
-      redisTemplate.opsForSet().add(ids, trace.traceId);
-      redisTemplate.expire(ids, TRACE_TTL);
-      String latestKey = latestTraceKey(trace.taskId, trace.goalDigest);
-      redisTemplate.opsForValue().set(latestKey, trace.traceId, TRACE_TTL);
-      redisTemplate.opsForSet().add(traceIndexKey(trace.taskId), latestKey);
-      redisTemplate.expire(traceIndexKey(trace.taskId), TRACE_TTL);
-    } catch (Exception e) {
-      log.warn("agent_trace_persist_failed traceId={} taskId={}", trace.traceId, trace.taskId, e);
+  private void persist(TraceData trace, boolean started) {
+    synchronized (trace) {
+      try {
+        redisTemplate
+            .opsForValue()
+            .set(
+                traceKey(trace.traceId),
+                objectMapper.writeValueAsString(trace.snapshot()),
+                TRACE_TTL);
+        String ids = traceIndexKey(trace.taskId) + ":ids";
+        redisTemplate.opsForSet().add(ids, trace.traceId);
+        redisTemplate.expire(ids, TRACE_TTL);
+        String latestKey = latestTraceKey(trace.taskId, trace.goalDigest);
+        // A late flush from an older attempt must not advance the latest pointer.
+        if (started) redisTemplate.opsForValue().set(latestKey, trace.traceId, TRACE_TTL);
+        redisTemplate.opsForSet().add(traceIndexKey(trace.taskId), latestKey);
+        redisTemplate.expire(traceIndexKey(trace.taskId), TRACE_TTL);
+      } catch (Exception e) {
+        log.warn("agent_trace_persist_failed traceId={} taskId={}", trace.traceId, trace.taskId, e);
+      }
     }
   }
 
@@ -256,6 +260,8 @@ public class AgentTelemetry {
   }
 
   private static class TraceData {
+    private final java.util.concurrent.atomic.AtomicLong sequence =
+        new java.util.concurrent.atomic.AtomicLong();
     private final String traceId;
     private final Long taskId;
     private final String goalDigest;
@@ -287,6 +293,7 @@ public class AgentTelemetry {
       counters.forEach((key, value) -> counterSnapshot.put(key, value.sum()));
       Map<String, Object> result = new LinkedHashMap<>();
       result.put("traceId", traceId);
+      result.put("sequence", sequence.incrementAndGet());
       result.put("taskId", taskId);
       result.put("goalDigest", goalDigest);
       result.put("startedAt", startedAt);

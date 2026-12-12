@@ -26,8 +26,17 @@ public class SegmentedTranscriptionService {
   private final AgentTelemetry telemetry;
   private final MediaProcessRunner processes;
 
+  private final org.springframework.data.redis.core.StringRedisTemplate redis;
+  private final String model;
+
   public SegmentedTranscriptionService(
-      AliyunAsrUtils aliyunAsrUtils, AgentTelemetry telemetry, MediaProcessRunner processes) {
+      org.springframework.data.redis.core.StringRedisTemplate redis,
+      @org.springframework.beans.factory.annotation.Value("${ai.asr.model}") String model,
+      AliyunAsrUtils aliyunAsrUtils,
+      AgentTelemetry telemetry,
+      MediaProcessRunner processes) {
+    this.redis = redis;
+    this.model = model;
     this.aliyunAsrUtils = aliyunAsrUtils;
     this.telemetry = telemetry;
     this.processes = processes;
@@ -65,6 +74,10 @@ public class SegmentedTranscriptionService {
               .toList();
     }
 
+    String cacheKey =
+        "asr:partial:"
+            + com.example.server.utils.AnalysisTaskKeys.goalDigest(
+                model + "|" + videoPath.split("[?]", 2)[0]);
     List<TranscriptSegment> result = new ArrayList<>();
     var missing = new java.util.ArrayList<Long>();
     int failedSegments = 0;
@@ -74,8 +87,26 @@ public class SegmentedTranscriptionService {
       Path audioFile = audioFiles.get(i);
       long segmentIndex = segmentIndex(audioFile);
       try {
-        telemetry.increment(traceId, "asrCalls", 1);
-        String text = aliyunAsrUtils.audioToText(audioFile.toString());
+        String field = segmentIndex + ":" + digest(audioFile);
+        String text = null;
+        try {
+          Object cached = redis.opsForHash().get(cacheKey, field);
+          if (cached instanceof String value) text = value;
+        } catch (RuntimeException unavailable) {
+          telemetry.increment(traceId, "asrCacheErrors", 1);
+        }
+        if (text == null) {
+          telemetry.increment(traceId, "asrCalls", 1);
+          text = aliyunAsrUtils.audioToText(audioFile.toString());
+          if (text != null && !text.isBlank()) {
+            try {
+              redis.opsForHash().put(cacheKey, field, text);
+              redis.expire(cacheKey, java.time.Duration.ofHours(2));
+            } catch (RuntimeException unavailable) {
+              telemetry.increment(traceId, "asrCacheErrors", 1);
+            }
+          }
+        } else telemetry.increment(traceId, "asrCacheHits", 1);
         if (text != null && !text.isBlank()) {
           result.add(
               new TranscriptSegment(
@@ -96,7 +127,12 @@ public class SegmentedTranscriptionService {
       // 于是参数错误也会被当成抖动反复重试整条 ASR+LLM 流水线。
       throw new IllegalStateException("所有 ASR 分片均处理失败", lastSegmentError);
     }
-    if (!missing.isEmpty()) throw new IncompleteTranscript(missing, lastSegmentError);
+    if (!missing.isEmpty()) throw new IncompleteTranscript(missing, result, lastSegmentError);
+    try {
+      redis.delete(cacheKey);
+    } catch (RuntimeException unavailable) {
+      telemetry.increment(traceId, "asrCacheErrors", 1);
+    }
     return result;
   }
 
@@ -109,11 +145,19 @@ public class SegmentedTranscriptionService {
     Path workDir =
         Path.of(System.getProperty("java.io.tmpdir"), "transcription-" + UUID.randomUUID());
     try {
-      if (!processes.probe(videoPath).hasAudio()) throw new IllegalArgumentException("视频没有音轨");
-      return transcribe(videoPath, workDir, null).stream()
-          .map(TranscriptSegment::text)
-          .filter(text -> !text.isBlank())
-          .collect(java.util.stream.Collectors.joining("\n"));
+      var meta = processes.probe(videoPath);
+      if (!meta.hasAudio()) throw new IllegalArgumentException("视频没有音轨");
+      try {
+        return transcribe(videoPath, workDir, null).stream()
+            .map(TranscriptSegment::text)
+            .filter(text -> !text.isBlank())
+            .collect(java.util.stream.Collectors.joining("\n"));
+      } catch (IncompleteTranscript partial) {
+        partial.durationMs = meta.durationMs();
+        throw partial;
+      }
+    } catch (IncompleteTranscript partial) {
+      throw partial;
     } catch (Exception e) {
       if (e instanceof InterruptedException) Thread.currentThread().interrupt();
       throw new IllegalStateException("视频转写失败", e);
@@ -143,13 +187,51 @@ public class SegmentedTranscriptionService {
   public static class IncompleteTranscript extends IllegalStateException {
     private final List<Long> missing;
 
-    IncompleteTranscript(List<Long> missing, Throwable error) {
+    private final List<TranscriptSegment> recognized;
+    private long durationMs = Long.MAX_VALUE;
+
+    IncompleteTranscript(List<Long> missing, List<TranscriptSegment> recognized, Throwable error) {
       super("部分转写失败，缺失分钟片段 " + missing + "，请重试", error);
+      this.recognized = List.copyOf(recognized);
       this.missing = List.copyOf(missing);
+    }
+
+    public String display() {
+      return display(durationMs);
+    }
+
+    String display(long durationMs) {
+      String gaps =
+          missing.stream()
+              .map(
+                  i ->
+                      (i * 60)
+                          + "–"
+                          + Math.min(
+                              (i + 1) * 60,
+                              (durationMs == Long.MAX_VALUE
+                                  ? Long.MAX_VALUE
+                                  : (durationMs + 999) / 1000))
+                          + " 秒")
+              .collect(java.util.stream.Collectors.joining("、"));
+      return "部分转写，缺失 "
+          + gaps
+          + "。重新提取时优先补录缺片。\n\n"
+          + recognized.stream()
+              .map(s -> "[" + s.startMs() / 1000 + " 秒] " + s.text())
+              .collect(java.util.stream.Collectors.joining("\n"));
     }
 
     public List<Long> missing() {
       return missing;
     }
+  }
+
+  private static String digest(Path audio) throws Exception {
+    var digest = java.security.MessageDigest.getInstance("SHA-256");
+    try (var in = new java.security.DigestInputStream(Files.newInputStream(audio), digest)) {
+      in.transferTo(java.io.OutputStream.nullOutputStream());
+    }
+    return java.util.HexFormat.of().formatHex(digest.digest());
   }
 }

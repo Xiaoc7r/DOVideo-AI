@@ -62,7 +62,9 @@ public class EvidenceVerificationService {
   private boolean contradicts(String claim, String quote) {
     var a = numbers(claim);
     var b = numbers(quote);
-    if (!a.isEmpty() && !b.isEmpty() && !b.containsAll(a)) return true;
+    if (!a.isEmpty() && !b.containsAll(a)) return true;
+    if (claim.replaceAll("不|没|无", "").equals(quote.replaceAll("不|没|无", "")) && !claim.equals(quote))
+      return true;
     String up = ".*(增长|上涨|增加|提升|上升|提高).*", down = ".*(减少|下降|降低|下跌|下滑).*";
     return claim.matches(up) && quote.matches(down) || claim.matches(down) && quote.matches(up);
   }

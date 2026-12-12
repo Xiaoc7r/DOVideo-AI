@@ -325,6 +325,13 @@ export function useAnalysisWorkspace({
       if (!current.ok) throw new Error(await current.text())
       const currentStatus = await current.json()
       if (!isCurrentSession()) return
+      if (
+        currentStatus.state === 'FAILED' &&
+        currentStatus.result &&
+        isCurrent() &&
+        isCurrentWorkspace(id, 'text')
+      )
+        sidebar.value.content = currentStatus.result
       if (currentStatus.state === 'COMPLETED') {
         if (isCurrent() && isCurrentWorkspace(id, 'text')) {
           sidebar.value.content = currentStatus.result || ''

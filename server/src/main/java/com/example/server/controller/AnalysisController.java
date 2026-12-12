@@ -150,6 +150,24 @@ public class AnalysisController {
     return runInteractive(() -> aiService.searchEvidence(id, normalizedQuery));
   }
 
+  @GetMapping("/evidence-detail")
+  public Result<VideoEvidenceHit> evidenceDetail(
+      @RequestParam Long id,
+      @RequestParam long startMs,
+      @RequestAttribute(AuthService.REQUEST_USER_ID) Long user) {
+    mediaService.requireOwnedMetadata(id, user);
+    var context = checkpointService.loadContext(id);
+    if (context == null) throw new java.util.NoSuchElementException("视频上下文不存在");
+    var s =
+        context.segments().stream()
+            .filter(segment -> segment.startMs() == startMs)
+            .findFirst()
+            .orElseThrow(() -> new java.util.NoSuchElementException("证据片段不存在"));
+    String source = s.transcript().isBlank() ? "OCR" : s.ocrTexts().isEmpty() ? "ASR" : "ASR+OCR";
+    return Result.ok(
+        new VideoEvidenceHit(s.startMs(), s.endMs(), source, "", s.transcript(), s.ocrTexts()));
+  }
+
   @PostMapping("/agent-feedback")
   public Result<Void> agentFeedback(
       @Valid @RequestBody AgentFeedback feedback,

@@ -1,6 +1,6 @@
 services:
   mysql:
-    image: mysql:8.0.43
+    image: mysql:8.0.43@sha256:3e646bcda0d9448ffa3d2024eef04e1bca95528ec19b9e8b76749da9d97d4a10
     ports:
       - "127.0.0.1:3307:3306"
     environment:
@@ -20,7 +20,7 @@ services:
       start_period: 20s
 
   redis:
-    image: redis:7.4.7-alpine
+    image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
     ports:
       - "127.0.0.1:6379:6379"
     environment:
@@ -36,7 +36,7 @@ services:
 
   qdrant:
     profiles: ["vector"]
-    image: qdrant/qdrant:v1.18.2
+    image: qdrant/qdrant:v1.18.2@sha256:75eab8c4ba42096724fdcfde8b4de0b5713d529dde32f285a1f86fdcb2c9e50c
     ports:
       - "127.0.0.1:6333:6333"
     environment:
@@ -57,7 +57,7 @@ services:
       - ./minio/data:/data
 
   rmqnamesrv:
-    image: apache/rocketmq:5.3.4
+    image: apache/rocketmq:5.3.4@sha256:d57ee4ebbd9d7bb6e185775bde41c128e98f185b25bf0b05c77d4e6c010572b8
     ports:
       - "127.0.0.1:9876:9876"
     environment:
@@ -65,7 +65,7 @@ services:
     command: sh mqnamesrv
 
   rmqbroker:
-    image: apache/rocketmq:5.3.4
+    image: apache/rocketmq:5.3.4@sha256:d57ee4ebbd9d7bb6e185775bde41c128e98f185b25bf0b05c77d4e6c010572b8
     ports:
       - "127.0.0.1:10911:10911"
       - "127.0.0.1:10909:10909"

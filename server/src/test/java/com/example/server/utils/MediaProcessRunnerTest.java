@@ -151,4 +151,12 @@ class MediaProcessRunnerTest {
       Files.delete(active);
     }
   }
+
+  @org.junit.jupiter.api.Test
+  void diagnosticsClassifyCommonFailuresWithoutEchoingSource() {
+    org.junit.jupiter.api.Assertions.assertEquals(
+        "媒体处理磁盘空间不足", MediaProcessRunner.failureReason("source: No space left on device"));
+    org.junit.jupiter.api.Assertions.assertEquals(
+        "视频损坏或容器格式无效", MediaProcessRunner.failureReason("moov atom not found"));
+  }
 }

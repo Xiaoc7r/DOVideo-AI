@@ -114,8 +114,10 @@ public class AgentCheckpointService {
 
   @org.springframework.beans.factory.annotation.Autowired
   void configureChunkSchema(
-      @org.springframework.beans.factory.annotation.Value("${ai.embedding.model}") String model) {
-    chunkField = "chunks:v2:" + AnalysisTaskKeys.goalDigest(model);
+      @org.springframework.beans.factory.annotation.Value("${ai.embedding.model}") String model,
+      @org.springframework.beans.factory.annotation.Value("${ai.embedding.revision:1}")
+          String revision) {
+    chunkField = "chunks:v2:" + AnalysisTaskKeys.goalDigest(model + "|" + revision);
   }
 
   public List<VideoChunk> loadChunks(Long mediaId) {
@@ -139,6 +141,11 @@ public class AgentCheckpointService {
         reusableContext);
   }
 
+  String pendingVectorKey() {
+    return "vector:pending:" + chunkField;
+  }
+
+  @Transactional
   public void saveChunks(Long mediaId, List<VideoChunk> chunks) {
     checkpointRepository.write(
         mediaId,
@@ -148,6 +155,15 @@ public class AgentCheckpointService {
         chunkField,
         TaskStage.CHUNKS_COMPLETED,
         List.copyOf(chunks));
+    if (chunks.stream().anyMatch(chunk -> !chunk.embedding().isEmpty())) {
+      checkpointRepository.writeStandalone(
+          mediaId,
+          pendingVectorKey(),
+          checkpointKey(mediaId),
+          "vectorPending",
+          TaskStage.CHUNKS_COMPLETED,
+          Boolean.TRUE);
+    }
   }
 
   public void saveResult(Long mediaId, AgentState state) {

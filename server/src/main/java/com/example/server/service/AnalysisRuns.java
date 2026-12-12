@@ -106,4 +106,11 @@ public class AnalysisRuns {
       }
     }
   }
+
+  public String currentId(String key) {
+    return db.query(
+        "SELECT run_id FROM analysis_runs WHERE task_key=?",
+        rs -> rs.next() ? rs.getString(1) : null,
+        key);
+  }
 }

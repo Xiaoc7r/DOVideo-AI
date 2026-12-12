@@ -150,7 +150,7 @@ public class LongVideoContextService {
     if (mediaId == null) return chunkingService.build(segments);
     List<VideoChunk> chunks = checkpointService.loadChunks(mediaId);
     if (chunks != null && !chunks.isEmpty()) {
-      retrievalService.repair(mediaId, chunks);
+
       telemetry.incrementCurrent("chunkCheckpointHits", 1);
       return chunks;
     }
@@ -165,7 +165,7 @@ public class LongVideoContextService {
       // Different goals and evidence searches share the same durable chunks.
       chunks = checkpointService.loadChunks(mediaId);
       if (chunks != null && !chunks.isEmpty()) {
-        retrievalService.repair(mediaId, chunks);
+
         telemetry.incrementCurrent("chunkCheckpointHits", 1);
         return chunks;
       }

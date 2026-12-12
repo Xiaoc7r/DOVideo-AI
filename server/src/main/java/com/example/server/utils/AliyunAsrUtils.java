@@ -62,7 +62,7 @@ public class AliyunAsrUtils {
       } catch (IOException e) {
         lastError = e;
         log.warn("asr_attempt_failed attempt={} file={}", attempt + 1, file.getName(), e);
-        if (attempt < MAX_ATTEMPTS - 1) waitBeforeRetry(attempt);
+        if (attempt < MAX_ATTEMPTS - 1) waitBeforeRetry(attempt, deadline);
       }
     }
     throw new IllegalStateException("ASR 调用失败，已达到最大重试次数", lastError);
@@ -87,22 +87,57 @@ public class AliyunAsrUtils {
 
     var call = client.newCall(request);
     call.timeout().deadlineNanoTime(deadline);
-    try (Response response = call.execute()) {
-      String body = response.body() == null ? "" : response.body().string();
-      if (response.isSuccessful()) {
-        JSONObject json = JSON.parseObject(body);
-        return json.getString("text");
-      }
-      if (response.code() == 429 || response.code() >= 500) {
-        throw new RetryableAsrException("ASR transient HTTP " + response.code());
-      }
-      // 非 429/5xx 的失败源于请求本身（参数、鉴权、音频格式不支持），重投多少次都不会变好。
-      // 用 IllegalArgumentException 让上层能识别为「不可重试」，避免整条流水线空转重试。
-      throw new IllegalArgumentException("ASR request rejected with HTTP " + response.code());
+    var result = new java.util.concurrent.CompletableFuture<String>();
+    call.enqueue(
+        new okhttp3.Callback() {
+          @Override
+          public void onFailure(okhttp3.Call ignored, IOException e) {
+            result.completeExceptionally(e);
+          }
+
+          @Override
+          public void onResponse(okhttp3.Call ignored, Response response) {
+            try (response) {
+              result.complete(readResponse(response));
+            } catch (Exception e) {
+              result.completeExceptionally(e);
+            }
+          }
+        });
+    try {
+      return result.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+    } catch (InterruptedException e) {
+      call.cancel();
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("ASR 调用中断", e);
+    } catch (java.util.concurrent.TimeoutException e) {
+      call.cancel();
+      throw new IllegalStateException("ASR 调用超时", e);
+    } catch (java.util.concurrent.ExecutionException e) {
+      if (e.getCause() instanceof IOException io) throw io;
+      if (e.getCause() instanceof RuntimeException runtime) throw runtime;
+      throw new IllegalStateException(e.getCause());
     }
   }
 
-  private void waitBeforeRetry(int attempt) {
+  private String readResponse(Response response) throws IOException {
+
+    String body = response.body() == null ? "" : response.body().string();
+    if (response.isSuccessful()) {
+      JSONObject json = JSON.parseObject(body);
+      return json.getString("text");
+    }
+    if (response.code() == 429 || response.code() >= 500) {
+      throw new RetryableAsrException("ASR transient HTTP " + response.code());
+    }
+    // 非 429/5xx 的失败源于请求本身（参数、鉴权、音频格式不支持），重投多少次都不会变好。
+    // 用 IllegalArgumentException 让上层能识别为「不可重试」，避免整条流水线空转重试。
+    throw new IllegalArgumentException("ASR request rejected with HTTP " + response.code());
+  }
+
+  private void waitBeforeRetry(int attempt, long deadline) {
+    if (deadline - System.nanoTime() <= TimeUnit.MILLISECONDS.toNanos(1000L << attempt))
+      throw new IllegalStateException("ASR 重试超时");
     try {
       Thread.sleep(1_000L << attempt);
     } catch (InterruptedException e) {

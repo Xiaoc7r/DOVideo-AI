@@ -97,6 +97,11 @@ public class TranscriptionTaskService {
     try {
       MediaFile mediaFile = mediaFileMapper.selectById(mediaId);
       if (mediaFile == null) return;
+      try {
+        redisTemplate.delete(stateKey(mediaId) + ":partial");
+      } catch (RuntimeException e) {
+        log.warn("partial_transcription_cleanup_failed mediaId={}", mediaId, e);
+      }
       setState(mediaId, TaskStatus.State.PROCESSING, ACTIVE_TTL);
       taskEventService.publishTranscription(
           mediaId, TaskStatus.of(TaskStatus.State.PROCESSING, "正在识别视频语音"), TaskStage.ASR);
@@ -115,6 +120,20 @@ public class TranscriptionTaskService {
       taskEventService.publishTranscription(
           mediaId, TaskStatus.completed(transcript), TaskStage.COMPLETED);
       log.info("transcription_completed mediaId={}", mediaId);
+    } catch (SegmentedTranscriptionService.IncompleteTranscript partial) {
+      String preview = partial.display();
+      try {
+        redisTemplate
+            .opsForValue()
+            .set(stateKey(mediaId) + ":partial", preview, Duration.ofHours(1));
+      } catch (RuntimeException e) {
+        log.warn("partial_transcription_cache_failed mediaId={}", mediaId, e);
+      }
+      setState(mediaId, TaskStatus.State.FAILED, Duration.ofHours(1));
+      taskEventService.publishTranscription(
+          mediaId,
+          new TaskStatus(TaskStatus.State.FAILED, preview, "部分转写未完成，可重新提取"),
+          TaskStage.FAILED);
     } catch (Exception e) {
       setState(mediaId, TaskStatus.State.FAILED, Duration.ofHours(1));
       taskEventService.publishTranscription(
@@ -135,6 +154,11 @@ public class TranscriptionTaskService {
     String stateValue;
     try {
       stateValue = redisTemplate.opsForValue().get(stateKey(mediaFile.getId()));
+      if ("FAILED".equals(stateValue)) {
+        String preview = redisTemplate.opsForValue().get(stateKey(mediaFile.getId()) + ":partial");
+        if (preview != null)
+          return new TaskStatus(TaskStatus.State.FAILED, preview, "部分转写未完成，可重新提取");
+      }
       if ((TaskStatus.State.QUEUED.name().equals(stateValue)
               || TaskStatus.State.PROCESSING.name().equals(stateValue))
           && Boolean.TRUE.equals(redisTemplate.hasKey(activeKey(mediaFile.getId())))) {

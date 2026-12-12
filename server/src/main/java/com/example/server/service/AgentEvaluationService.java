@@ -65,7 +65,16 @@ public class AgentEvaluationService {
     metrics.put("citationMatchRate", evidenceSupportRate(context, result));
     metrics.put("timestampCoverageRate", timestampCoverageRate(context, result));
     metrics.put("evidenceSupportRate", evidenceSupportRate(context, result));
-    metrics.put("claimEvidenceSupportRate", claimEvidenceSupportRate(context, result));
+    var binding = claimEvidenceSupportRate(context, result);
+    metrics.put("claimEvidenceSupportRate", binding);
+    metrics.put("claimBindingRate", binding);
+    metrics.put(
+        "semanticStatus",
+        binding < 1
+            ? "MISSING_OR_CONTRADICTED"
+            : state == null || state.critique() == null
+                ? "UNVERIFIED"
+                : state.critique().passed() ? "MODEL_REVIEWED" : "NEEDS_REVIEW");
     metrics.put(
         "criticPassed", state != null && state.critique() != null && state.critique().passed());
     return metrics;

@@ -25,10 +25,10 @@
 
 | 需求 | 改哪里 |
 | :--- | :--- |
-| 后端地址 | `lib/config.js` 的 `API_BASE`（默认 `http://127.0.0.1:9090`，改完在 `chrome://extensions` 点「重新加载」） |
+| 后端地址 | `manifest.json` 的首个 `host_permissions`（默认 `http://127.0.0.1:9090`，改完在 `chrome://extensions` 点「重新加载」） |
 | 新增站点识别 | `lib/urlParser.js` |
 
-`host_permissions` 已放行 `http://127.0.0.1:9090/*`，扩展页面请求直接绕过 CORS，后端无需改动。后端换端口/域名时同步更新 manifest.json 的 `host_permissions`。
+`host_permissions` 已放行 `http://127.0.0.1:9090/*`，扩展页面请求直接绕过 CORS，后端无需改动。后端地址和注册页分别读取 manifest.json 的 `host_permissions` 和 `homepage_url`，修改后重新加载扩展。
 
 ## 目录结构
 

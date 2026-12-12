@@ -195,7 +195,8 @@ public class MediaService {
                 List.of(
                     MEDIA_MD5_KEY_PREFIX + mediaId,
                     "transcription:active:" + mediaId,
-                    "transcription:state:" + mediaId)));
+                    "transcription:state:" + mediaId,
+                    "transcription:state:" + mediaId + ":partial")));
     cleanupArtifact(mediaId, "checkpoints", () -> checkpointService.deleteMedia(mediaId));
     cleanupArtifact(mediaId, "telemetry", () -> telemetry.deleteTask(mediaId));
     cleanupArtifact(mediaId, "vectors", () -> vectorStore.deleteMedia(mediaId));

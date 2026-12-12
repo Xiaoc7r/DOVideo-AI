@@ -24,7 +24,16 @@
       "左子树",
       "右子树"
     ],
-    "mode": "LEARNING"
+    "mode": "LEARNING",
+    "requiredSections": [
+      "outline",
+      "keypoints",
+      "quiz",
+      "pitfalls"
+    ],
+    "evidenceStartMs": 120000,
+    "evidenceEndMs": 180000,
+    "forbiddenClaims": []
   },
   {
     "name": "会议视频-纯语音待办",
@@ -46,7 +55,11 @@
       "灰度发布",
       "张明"
     ],
-    "mode": "GENERAL"
+    "mode": "GENERAL",
+    "requiredSections": [],
+    "evidenceStartMs": 0,
+    "evidenceEndMs": 60000,
+    "forbiddenClaims": []
   },
   {
     "name": "操作录屏-纯画面步骤",
@@ -72,7 +85,16 @@
       "npm run build",
       "dist"
     ],
-    "mode": "CREATION"
+    "mode": "CREATION",
+    "requiredSections": [
+      "highlights",
+      "titles",
+      "intro",
+      "script"
+    ],
+    "evidenceStartMs": 30000,
+    "evidenceEndMs": 60000,
+    "forbiddenClaims": []
   },
   {
     "name": "音画冲突-保留不确定性",
@@ -98,6 +120,51 @@
       "8月3日",
       "冲突"
     ],
-    "mode": "REVIEW"
+    "mode": "REVIEW",
+    "requiredSections": [
+      "fallacies",
+      "exaggerations",
+      "omissions",
+      "doubtful"
+    ],
+    "evidenceStartMs": 60000,
+    "evidenceEndMs": 120000,
+    "forbiddenClaims": []
+  },
+  {
+    "name": "指标核验-小数与反向变化",
+    "mode": "REVIEW",
+    "context": {
+      "source": "offline://sales",
+      "userGoal": "核验销售额变化，保留准确比例和方向",
+      "segments": [
+        {
+          "startMs": 60000,
+          "endMs": 62000,
+          "transcript": "本期销售额下降1.5%。",
+          "ocrTexts": [
+            "本期销售额下降1.5%"
+          ],
+          "evidenceFrames": []
+        }
+      ]
+    },
+    "expectedKeywords": [
+      "下降",
+      "1.5%"
+    ],
+    "forbiddenClaims": [
+      "销售额增长",
+      "下降15%",
+      "增长25%"
+    ],
+    "requiredSections": [
+      "fallacies",
+      "exaggerations",
+      "omissions",
+      "doubtful"
+    ],
+    "evidenceStartMs": 60000,
+    "evidenceEndMs": 62000
   }
 ]

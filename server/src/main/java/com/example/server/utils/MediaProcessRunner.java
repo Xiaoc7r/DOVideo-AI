@@ -51,11 +51,24 @@ public class MediaProcessRunner {
     // FFmpeg has separate input-decoder and output-encoder thread options.
     command.addAll(List.of("-threads", threads, arguments.get(arguments.size() - 1)));
     ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
-    builder.redirectOutput(
+    Path output =
         logPath == null
-            ? ProcessBuilder.Redirect.DISCARD
-            : ProcessBuilder.Redirect.to(logPath.toFile()));
-    if (run(builder, timeout) != 0) throw new IllegalStateException("FFmpeg 无法处理媒体，请检查源文件和编码");
+            ? java.nio.file.Files.createTempFile("ffmpeg-diagnostic-", ".log")
+            : logPath;
+    try {
+      builder.redirectOutput(ProcessBuilder.Redirect.to(output.toFile()));
+      if (run(builder, timeout) != 0) {
+        try (var file = new java.io.RandomAccessFile(output.toFile(), "r")) {
+          byte[] tail = new byte[(int) Math.min(8192, file.length())];
+          file.seek(file.length() - tail.length);
+          file.readFully(tail);
+          throw new IllegalStateException(
+              failureReason(new String(tail, java.nio.charset.StandardCharsets.UTF_8)));
+        }
+      }
+    } finally {
+      if (logPath == null) java.nio.file.Files.deleteIfExists(output);
+    }
   }
 
   public int run(ProcessBuilder builder, Duration timeout)
@@ -150,5 +163,17 @@ public class MediaProcessRunner {
     } finally {
       java.nio.file.Files.deleteIfExists(path);
     }
+  }
+
+  static String failureReason(String tail) {
+    String message = tail.toLowerCase(java.util.Locale.ROOT);
+    if (message.contains("no space left")) return "媒体处理磁盘空间不足";
+    if (message.contains("invalid data found") || message.contains("moov atom not found"))
+      return "视频损坏或容器格式无效";
+    if (message.contains("does not contain any stream") || message.contains("matches no streams"))
+      return "源文件缺少所需的音视频轨道";
+    if (message.contains("unknown encoder") || message.contains("decoder not found"))
+      return "当前 FFmpeg 缺少所需的编解码器";
+    return "FFmpeg 无法处理媒体，请检查源文件和编码";
   }
 }

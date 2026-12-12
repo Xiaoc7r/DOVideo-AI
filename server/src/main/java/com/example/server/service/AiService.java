@@ -473,8 +473,8 @@ public class AiService {
     if (evidenceSummary != null && !evidenceSummary.isBlank()) {
       sb.append("Function Calling 检索到的证据：\n").append(limit(evidenceSummary, 5000)).append("\n");
     }
-    sb.append("当前追问：").append(question);
-    return sb.toString();
+    String current = "\n当前追问：" + question;
+    return limit(sb.toString(), Math.max(0, 12000 - current.length())) + current;
   }
 
   private List<String> loadFollowUpHistory(String key, Long mediaId) {

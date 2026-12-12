@@ -36,6 +36,36 @@ public class TaskEventService implements MessageListener {
   private final StringRedisTemplate redisTemplate;
   private final ObjectMapper objectMapper;
 
+  private AnalysisRuns runs;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  void bindRuns(AnalysisRuns runs) {
+    this.runs = runs;
+  }
+
+  private String runId(Long id, String type, String goal, AnalysisMode mode) {
+    if (runs == null || !ANALYSIS.equals(type)) return null;
+    try {
+      return runs.currentId(
+          AnalysisTaskKeys.active(
+              AnalysisTaskKeys.mediaScope(id), AnalysisTaskKeys.goalDigest(goal, mode)));
+    } catch (RuntimeException e) {
+      log.debug("event_run_lookup_failed id={}", id);
+      return null;
+    }
+  }
+
+  private long nextSequence(String key) {
+    try {
+      String sequence = "task-event:sequence:" + key;
+      var n = redisTemplate.opsForValue().increment(sequence);
+      if (n != null && n == 1) redisTemplate.expire(sequence, java.time.Duration.ofDays(7));
+      return n == null ? 0 : n;
+    } catch (RuntimeException unavailable) {
+      return 0;
+    }
+  }
+
   public TaskEventService(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
     this.redisTemplate = redisTemplate;
     this.objectMapper = objectMapper;
@@ -76,7 +106,9 @@ public class TaskEventService implements MessageListener {
           return current;
         });
     try {
-      send(key, subscription, initialEvent.get(), true);
+      long seq = nextSequence(key);
+      String run = runId(mediaId, type, goal, mode);
+      send(key, subscription, initialEvent.get().versioned(run, seq), true);
     } catch (RuntimeException error) {
       remove(key, subscription);
       emitter.completeWithError(error);
@@ -91,11 +123,16 @@ public class TaskEventService implements MessageListener {
 
   public void publishAnalysis(
       Long mediaId, String goal, AnalysisMode mode, TaskStatus status, TaskStage stage) {
-    publish(key(mediaId, ANALYSIS, goal, mode), TaskEvent.of(status, stage));
+    String k = key(mediaId, ANALYSIS, goal, mode);
+    publish(
+        k,
+        TaskEvent.of(status, stage)
+            .versioned(runId(mediaId, ANALYSIS, goal, mode), nextSequence(k)));
   }
 
   public void publishTranscription(Long mediaId, TaskStatus status, TaskStage stage) {
-    publish(key(mediaId, TRANSCRIPTION, "", AnalysisMode.GENERAL), TaskEvent.of(status, stage));
+    String k = key(mediaId, TRANSCRIPTION, "", AnalysisMode.GENERAL);
+    publish(k, TaskEvent.of(status, stage).versioned(null, nextSequence(k)));
   }
 
   private final String instance = java.util.UUID.randomUUID().toString();
@@ -136,7 +173,13 @@ public class TaskEventService implements MessageListener {
         subscription -> {
           subscription.received = true;
           subscription.pending.accumulateAndGet(
-              event, (previous, next) -> previous != null && previous.terminal() ? previous : next);
+              event,
+              (previous, next) ->
+                  previous != null
+                          && (previous.terminal()
+                              || next.sequence() > 0 && previous.sequence() > next.sequence())
+                      ? previous
+                      : next);
           flush(key, subscription);
         });
   }
@@ -183,11 +226,13 @@ public class TaskEventService implements MessageListener {
   private void send(String key, Subscription subscription, TaskEvent event, boolean initial) {
     synchronized (subscription) {
       if (subscription.closed || (initial && subscription.received)) return;
+      if (event.sequence() > 0 && event.sequence() <= subscription.sequence) return;
+      if (event.sequence() > 0) subscription.sequence = event.sequence();
       if (!initial) subscription.received = true;
       try {
         subscription.emitter.send(
             SseEmitter.event()
-                .id(Long.toString(++subscription.sequence))
+                .id(Long.toString(subscription.sequence))
                 .name("task-status")
                 .data(event));
         if (event.terminal()) {
