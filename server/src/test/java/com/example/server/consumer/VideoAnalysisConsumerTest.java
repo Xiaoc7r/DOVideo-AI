@@ -46,17 +46,7 @@ class VideoAnalysisConsumerTest {
     when(values.increment(anyString())).thenReturn(1L);
     consumer =
         new VideoAnalysisConsumer(
-            mock(com.example.server.service.AnalysisRuns.class),
-            ai,
-            redisson,
-            redis,
-            checkpoints,
-            mq,
-            mock(FailedAnalysisTaskService.class),
-            media,
-            events,
-            "dead-letter",
-            2);
+            runs, ai, redisson, redis, checkpoints, mq, failures, media, events, "dead-letter", 2);
   }
 
   @Test
@@ -164,6 +154,33 @@ class VideoAnalysisConsumerTest {
             any(),
             argThat(status -> status.state() == TaskStatus.State.COMPLETED),
             any());
+    verify(lock).unlock();
+  }
+
+  private final AnalysisRuns runs = mock(AnalysisRuns.class);
+  private final FailedAnalysisTaskService failures = mock(FailedAnalysisTaskService.class);
+
+  @Test
+  void retainsRunWhenFailureLedgerIsUnavailable() {
+    var msg = new AnalysisTaskMsg(7L, AnalysisTaskMsg.START_ANALYSIS, "media-7", "goal");
+    msg.setRunId("run");
+    when(media.exists(7L)).thenReturn(true);
+    when(runs.begin(anyString(), eq("run"))).thenReturn(3);
+    when(failures.recordAndFinish(eq(msg), eq(3L), any(), eq(false), any()))
+        .thenThrow(new IllegalStateException("ledger"));
+    assertThrows(IllegalStateException.class, () -> consumer.onMessage(msg));
+    verify(runs, never()).finish(anyString());
+    verifyNoInteractions(mq);
+    verify(lock).unlock();
+  }
+
+  @Test
+  void staleRunDoesNotTouchMediaOrSpendBudget() {
+    var msg = new AnalysisTaskMsg(7L, AnalysisTaskMsg.START_ANALYSIS, "media-7", "goal");
+    msg.setRunId("prior");
+    consumer.onMessage(msg);
+    verifyNoInteractions(media, ai, events);
+    verify(runs, never()).finish(anyString());
     verify(lock).unlock();
   }
 }

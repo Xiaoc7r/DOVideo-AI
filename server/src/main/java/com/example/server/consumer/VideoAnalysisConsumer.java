@@ -121,7 +121,7 @@ public class VideoAnalysisConsumer
             : null;
     boolean acquired = false;
     boolean contentAcquired = false;
-    boolean retrying = false;
+    boolean retainRun = false;
     long attempt = 0;
     try {
       acquired = lock.tryLock();
@@ -153,7 +153,7 @@ public class VideoAnalysisConsumer
       if (msg.isRevision()) {
         if (!checkpointService.beginStagedRevision(mediaId, msg.getUserGoal(), mode)) {
           // The revision marker is removed after success. A broker redelivery after
-          // that point must acknowledge the saved result instead of retrying forever.
+          // that point must acknowledge the saved result instead of retainRun forever.
           AgentState completed = checkpointService.loadResult(mediaId, msg.getUserGoal(), mode);
           if (completed != null && completed.result() != null) {
             taskEventService.publishAnalysis(
@@ -218,11 +218,20 @@ public class VideoAnalysisConsumer
       }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      retrying = true;
+      retainRun = true;
       throw new IllegalStateException("等待共享分析结果时被中断，交由消息队列重试", e);
     } catch (AgentLoopService.BudgetExceededException
         | com.example.server.service.AgentExecutionBudget.DeadlineExceededException e) {
-      saveStage(mediaId, msg.getUserGoal(), mode, TaskStage.BUDGET_EXHAUSTED);
+      retainRun = true;
+      if (!failedTaskService.recordAndFinish(
+          msg,
+          attempt,
+          e,
+          false,
+          () ->
+              checkpointService.saveStage(
+                  mediaId, msg.getUserGoal(), mode, TaskStage.BUDGET_EXHAUSTED))) return;
+      retainRun = msg.getRunId() != null;
       taskEventService.publishAnalysis(
           mediaId,
           msg.getUserGoal(),
@@ -237,7 +246,7 @@ public class VideoAnalysisConsumer
       boolean permanent = isPermanentFailure(e);
       if (!permanent && acquired && attempt > 0 && attempt < MAX_DELIVERY_ATTEMPTS) {
         // 重试期间 active 不能掉，不然前端会以为任务结束，又塞进来一份相同工作。
-        retrying = true;
+        retainRun = true;
         if (msg.getRunId() == null) redisTemplate.expire(activeKey, ACTIVE_TTL);
         saveStage(mediaId, msg.getUserGoal(), mode, TaskStage.RETRYING);
         taskEventService.publishAnalysis(
@@ -251,15 +260,22 @@ public class VideoAnalysisConsumer
       }
       if (acquired && (permanent || attempt >= MAX_DELIVERY_ATTEMPTS)) {
         try {
-          // 到这里就别无限重放了，原消息留到失败主题，后面排查还有抓手。
+          // The DB ledger is authoritative even if the optional dead-letter copy fails.
+          retainRun = true;
+          if (!failedTaskService.recordAndFinish(
+              msg,
+              attempt,
+              e,
+              false,
+              () ->
+                  checkpointService.saveStage(
+                      mediaId, msg.getUserGoal(), mode, TaskStage.DEAD_LETTERED))) return;
+          retainRun = msg.getRunId() != null;
           try {
-            failedTaskService.record(msg, attempt, e);
-          } catch (RuntimeException recordError) {
-            e.addSuppressed(recordError);
-            log.error("failed_analysis_record_write_failed mediaId={}", mediaId, recordError);
+            rocketMQTemplate.convertAndSend(deadLetterTopic, msg);
+          } catch (RuntimeException unavailable) {
+            log.warn("dead_letter_copy_unavailable mediaId={}", mediaId, unavailable);
           }
-          rocketMQTemplate.convertAndSend(deadLetterTopic, msg);
-          saveStage(mediaId, msg.getUserGoal(), mode, TaskStage.DEAD_LETTERED);
           taskEventService.publishAnalysis(
               mediaId,
               msg.getUserGoal(),
@@ -274,10 +290,10 @@ public class VideoAnalysisConsumer
               e);
           return;
         } catch (RuntimeException deadLetterError) {
-          retrying = true;
+          retainRun = true;
           deadLetterError.addSuppressed(e);
           log.error(
-              "video_analysis_dead_letter_dispatch_failed mediaId={}", mediaId, deadLetterError);
+              "video_analysis_failure_persistence_failed mediaId={}", mediaId, deadLetterError);
           throw deadLetterError;
         }
       }
@@ -286,7 +302,7 @@ public class VideoAnalysisConsumer
     } finally {
       if (acquired) {
         try {
-          if (!retrying && attempt > 0) {
+          if (!retainRun && attempt > 0) {
             if (msg.getRunId() != null) runs.finish(msg.getRunId());
             else redisTemplate.delete(java.util.List.of(activeKey, attemptsKey));
           }

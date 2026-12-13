@@ -78,6 +78,14 @@ public class AnalysisRuns {
   }
 
   public void dispatch(AnalysisTaskMsg msg) {
+    if (msg.getDeadlineEpochMs() > 0
+        && msg.getDeadlineEpochMs() <= System.currentTimeMillis()
+        && db.queryForList(
+                    "SELECT 1 FROM analysis_runs WHERE run_id=? AND attempts=0",
+                    Integer.class,
+                    msg.getRunId())
+                .size()
+            > 0) return;
     try {
       mq.convertAndSend(topic, msg);
       db.update(
@@ -112,5 +120,28 @@ public class AnalysisRuns {
         "SELECT run_id FROM analysis_runs WHERE task_key=?",
         rs -> rs.next() ? rs.getString(1) : null,
         key);
+  }
+
+  boolean removeFailed(String id, boolean onlyUnclaimed) {
+    String gate = onlyUnclaimed ? " AND attempts=0" : "";
+    return db.update("DELETE FROM analysis_runs WHERE run_id=?" + gate, id) == 1;
+  }
+
+  public java.util.List<AnalysisTaskMsg> expiredUnclaimed() {
+    return db.query(
+        """
+        SELECT CAST(message AS CHAR CHARACTER SET utf8mb4) FROM analysis_runs
+        WHERE attempts=0 AND next_send<=NOW(3)+INTERVAL 5 MINUTE
+          AND CAST(message->>'$.deadlineEpochMs' AS UNSIGNED) BETWEEN 1 AND ?
+        ORDER BY next_send LIMIT 20
+        """,
+        (rs, i) -> {
+          try {
+            return json.readValue(rs.getString(1), AnalysisTaskMsg.class);
+          } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new java.sql.SQLException("Malformed queued run", e);
+          }
+        },
+        System.currentTimeMillis());
   }
 }

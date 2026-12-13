@@ -65,16 +65,34 @@ public class AgentEvaluationService {
     metrics.put("citationMatchRate", evidenceSupportRate(context, result));
     metrics.put("timestampCoverageRate", timestampCoverageRate(context, result));
     metrics.put("evidenceSupportRate", evidenceSupportRate(context, result));
-    var binding = claimEvidenceSupportRate(context, result);
-    metrics.put("claimEvidenceSupportRate", binding);
-    metrics.put("claimBindingRate", binding);
+    var counts =
+        new java.util.EnumMap<EvidenceVerificationService.Verdict, Integer>(
+            EvidenceVerificationService.Verdict.class);
+    int total = result == null ? 0 : result.conclusions().size();
+    if (result != null)
+      for (String claim : result.conclusions()) {
+        var verdict =
+            result.evidence().stream()
+                .map(e -> evidenceVerificationService.check(context, claim, e))
+                .max(java.util.Comparator.naturalOrder())
+                .orElse(EvidenceVerificationService.Verdict.MISSING);
+        counts.merge(verdict, 1, Integer::sum);
+      }
+    int direct = counts.getOrDefault(EvidenceVerificationService.Verdict.DIRECT, 0);
+    int unknown = counts.getOrDefault(EvidenceVerificationService.Verdict.UNVERIFIED, 0);
+    int conflicts = counts.getOrDefault(EvidenceVerificationService.Verdict.CONTRADICTED, 0);
+    metrics.put("claimBindingRate", total == 0 ? 0d : (double) (direct + unknown) / total);
+    metrics.put("claimEvidenceSupportRate", total == 0 ? 0d : (double) direct / total);
+    metrics.put("contradictedClaims", conflicts);
+    metrics.put("unverifiedClaims", unknown);
+    metrics.put("missingClaims", total - direct - unknown - conflicts);
     metrics.put(
         "semanticStatus",
-        binding < 1
-            ? "MISSING_OR_CONTRADICTED"
-            : state == null || state.critique() == null
-                ? "UNVERIFIED"
-                : state.critique().passed() ? "MODEL_REVIEWED" : "NEEDS_REVIEW");
+        conflicts > 0
+            ? "CONTRADICTED"
+            : total == 0 || direct + unknown < total
+                ? "MISSING"
+                : unknown > 0 ? "UNVERIFIED" : "DIRECT_QUOTE");
     metrics.put(
         "criticPassed", state != null && state.critique() != null && state.critique().passed());
     return metrics;
@@ -99,20 +117,5 @@ public class AgentEvaluationService {
             .filter(evidence -> evidenceVerificationService.timestampCovered(context, evidence))
             .count();
     return (double) covered / result.evidence().size();
-  }
-
-  private double claimEvidenceSupportRate(VideoContext context, AnalysisResult result) {
-    if (context == null || result == null || result.conclusions().isEmpty()) return 0;
-    long supported =
-        result.conclusions().stream()
-            .filter(
-                claim ->
-                    result.evidence().stream()
-                        .anyMatch(
-                            evidence ->
-                                evidenceVerificationService.supportsClaim(
-                                    context, claim, evidence)))
-            .count();
-    return (double) supported / result.conclusions().size();
   }
 }

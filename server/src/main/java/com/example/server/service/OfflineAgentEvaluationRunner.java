@@ -46,6 +46,8 @@ public class OfflineAgentEvaluationRunner implements ApplicationRunner {
       tasks = objectMapper.readValue(input, new TypeReference<List<GoldenTask>>() {});
     }
 
+    tasks = new java.util.ArrayList<>(tasks);
+    pairs().stream().map(Pair::task).forEach(tasks::add);
     int passed = 0;
     var perMode = new java.util.TreeMap<String, java.util.IntSummaryStatistics>();
     for (int index = 0; index < tasks.size(); index++) {
@@ -66,7 +68,8 @@ public class OfflineAgentEvaluationRunner implements ApplicationRunner {
         boolean success =
             AgentLoopService.isResultValid(state.result(), profile)
                 && Boolean.TRUE.equals(metrics.get("criticPassed"))
-                && ((Number) metrics.get("claimEvidenceSupportRate")).doubleValue() >= 0.8
+                && ((Number) metrics.get("claimBindingRate")).doubleValue() == 1.0
+                && ((Number) metrics.get("contradictedClaims")).intValue() == 0
                 && keywordCoverage >= 0.8
                 && task.matches(state.result());
         tally.accept(success ? 1 : 0);
@@ -120,7 +123,14 @@ public class OfflineAgentEvaluationRunner implements ApplicationRunner {
               .map(s -> s.key())
               .toList()
               .containsAll(requiredSections)
-          && forbiddenClaims.stream().noneMatch(conclusions::contains)
+          && forbiddenClaims.stream()
+              .noneMatch(
+                  f ->
+                      java.util.regex.Pattern.compile(
+                              java.util.regex.Pattern.quote(f)
+                                  + (f.matches(".*[0-9]$") ? "(?![0-9.%])" : ""))
+                          .matcher(conclusions)
+                          .find())
           && result.evidence().stream()
               .anyMatch(e -> e.timestampMs() >= evidenceStartMs && e.timestampMs() < evidenceEndMs);
     }
@@ -134,6 +144,52 @@ public class OfflineAgentEvaluationRunner implements ApplicationRunner {
         throw new IllegalArgumentException("task name is required");
       if (context == null) throw new IllegalArgumentException("task context is required");
       expectedKeywords = expectedKeywords == null ? List.of() : List.copyOf(expectedKeywords);
+    }
+  }
+
+  static List<Pair> pairs() throws java.io.IOException {
+    try (var in =
+        new java.io.BufferedReader(
+            new java.io.InputStreamReader(
+                new ClassPathResource("evaluation/claim-pairs.tsv").getInputStream(),
+                java.nio.charset.StandardCharsets.UTF_8))) {
+      return in.lines()
+          .skip(1)
+          .map(
+              line -> {
+                String[] fields = line.split("\\t", -1);
+                if (fields.length != 6) throw new IllegalArgumentException("invalid claim pair");
+                return new Pair(fields[0], fields[1], fields[2], fields[3], fields[4], fields[5]);
+              })
+          .toList();
+    }
+  }
+
+  record Pair(
+      String mode, String source, String topic, String keyword, String quote, String unsupported) {
+    GoldenTask task() {
+      boolean visual = source.equals("OCR");
+      var context =
+          new VideoContext(
+              "offline://" + mode + "/" + topic,
+              "提取" + topic + "的事实并逐字引用证据",
+              List.of(
+                  new VideoContext.VideoSegment(0, 5000, "欢迎观看本期节目", null, null),
+                  new VideoContext.VideoSegment(
+                      5000,
+                      15000,
+                      visual ? "请看屏幕上的说明" : quote,
+                      visual ? List.of(quote) : List.of(),
+                      null)));
+      return new GoldenTask(
+          mode + "-" + topic,
+          mode,
+          context,
+          List.of(keyword),
+          List.of(),
+          List.of(unsupported),
+          5000,
+          15000);
     }
   }
 }
