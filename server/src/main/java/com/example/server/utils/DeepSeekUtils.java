@@ -356,6 +356,9 @@ public class DeepSeekUtils {
                     5. title、conclusions、evidence、suggestions 是否完整。
 
                     只有全部满足时 passed 才能为 true。
+                对每个非逐字结论在 claimChecks 中提供一条独立核验记录。claim 和 timestampMs 直接复制对应结论和引文时间，
+                verdict 仅允许 ENTAILED、CONTRADICTED、INSUFFICIENT。逐项核对主体、客体、时间、数字单位、否定和条件，
+                用 rationale 简述可核对的依据。只有引文足以推出整条结论时才可判定 ENTAILED。证据不足时不得猜测。
                     feedback 只填写能够基于当前 VideoContext 直接重写的修改动作。
                     missingRequirements 填写未覆盖的用户目标或 Planner 任务。
                     unsupportedClaims 填写当前 VideoContext 无法支持、需要重新检索证据的结论。
@@ -366,7 +369,8 @@ public class DeepSeekUtils {
                       "feedback": ["具体修改建议"],
                       "missingRequirements": ["遗漏要求"],
                       "unsupportedClaims": ["无证据结论"],
-                      "requiredTimestamps": [120000]
+                      "requiredTimestamps": [120000],
+              "claimChecks": [{"claim":"逐字复制结论","timestampMs":120000,"verdict":"INSUFFICIENT","rationale":"引文缺少结论中的限定条件"}]
                     }
 
                     Plan:

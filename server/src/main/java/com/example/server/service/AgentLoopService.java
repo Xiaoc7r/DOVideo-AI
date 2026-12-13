@@ -106,6 +106,14 @@ public class AgentLoopService {
     if (terminalCheckpoint
         && isPlanValid(savedState.plan())
         && isResultValid(savedState.result(), profile)) {
+      var reviewed = enforceEvidenceBounds(context, savedState.result(), savedState.critique());
+      savedState =
+          new AgentState(
+              savedState.goal(),
+              savedState.plan(),
+              savedState.result(),
+              reviewed,
+              savedState.round());
       checkpointService.saveResult(mediaId, savedState, modeOf(profile));
       telemetry.incrementCurrent("terminalCheckpointHits", 1);
       return savedState;
@@ -340,7 +348,7 @@ public class AgentLoopService {
         && presentKeys.containsAll(profile.requiredSectionKeys());
   }
 
-  private AgentState.CriticResult enforceEvidenceBounds(
+  AgentState.CriticResult enforceEvidenceBounds(
       VideoContext context, AnalysisResult result, AgentState.CriticResult critique) {
     critique = normalizeCritique(critique);
     boolean hasDeclaredProblems =
@@ -355,7 +363,8 @@ public class AgentLoopService {
               critique.feedback(),
               critique.missingRequirements(),
               critique.unsupportedClaims(),
-              critique.requiredTimestamps());
+              critique.requiredTimestamps(),
+              critique.claimChecks());
     }
     if (!critique.passed()
         && critique.feedback().isEmpty()
@@ -372,20 +381,22 @@ public class AgentLoopService {
           List.of("请补充可核验的时间戳证据"),
           critique.missingRequirements(),
           critique.unsupportedClaims(),
-          critique.requiredTimestamps());
+          critique.requiredTimestamps(),
+          critique.claimChecks());
     List<AnalysisResult.Evidence> invalidEvidence =
         result.evidence().stream()
             .filter(evidence -> !evidenceVerificationService.supported(context, evidence))
             .toList();
+    var reviewed = critique;
     List<String> unsupportedClaims =
         result.conclusions().stream()
             .filter(
-                claim ->
-                    result.evidence().stream()
-                        .noneMatch(
-                            evidence ->
-                                evidenceVerificationService.supportsClaim(
-                                    context, claim, evidence)))
+                claim -> {
+                  var verdict =
+                      evidenceVerificationService.assess(context, claim, result, reviewed);
+                  return verdict != EvidenceVerificationService.Verdict.DIRECT
+                      && verdict != EvidenceVerificationService.Verdict.MODEL_REVIEWED;
+                })
             .toList();
     if (invalidEvidence.isEmpty() && unsupportedClaims.isEmpty()) return critique;
 
@@ -404,7 +415,12 @@ public class AgentLoopService {
         .filter(timestamp -> !requiredTimestamps.contains(timestamp))
         .forEach(requiredTimestamps::add);
     return new AgentState.CriticResult(
-        false, feedback, critique.missingRequirements(), unsupported, requiredTimestamps);
+        false,
+        feedback,
+        critique.missingRequirements(),
+        unsupported,
+        requiredTimestamps,
+        critique.claimChecks());
   }
 
   private AgentState.CriticResult enforceStructureBounds(
@@ -430,7 +446,8 @@ public class AgentLoopService {
         feedback,
         critique.missingRequirements(),
         critique.unsupportedClaims(),
-        critique.requiredTimestamps());
+        critique.requiredTimestamps(),
+        critique.claimChecks());
   }
 
   private VideoContext contextForRetry(
@@ -571,7 +588,8 @@ public class AgentLoopService {
         safeList(critique.feedback()),
         safeList(critique.missingRequirements()),
         safeList(critique.unsupportedClaims()),
-        safeList(critique.requiredTimestamps()));
+        safeList(critique.requiredTimestamps()),
+        critique.claimChecks());
   }
 
   private <T> List<T> safeList(List<T> values) {

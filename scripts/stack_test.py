@@ -16,6 +16,7 @@ from pathlib import Path
 BASE = "http://127.0.0.1:9090"
 FACT = "项目会议决定延期发布"
 SEEN = set()
+DRAFTS = []
 
 
 def complete(request):
@@ -23,8 +24,10 @@ def complete(request):
     if "的 Planner" in prompt:
         return {"understoodGoal": "会议决定", "tasks": ["提取会议决定"]}
     if "的 Executor" in prompt:
-        return {"title": "会议纪要", "conclusions": [FACT],
-                "evidence": [{"timestampMs": 500, "claim": FACT, "content": FACT, "source": "ASR"}],
+        claim = FACT if DRAFTS else "项目会议决定按期发布"
+        DRAFTS.append(claim)
+        return {"title": "会议纪要", "conclusions": [claim],
+                "evidence": [{"timestampMs": 500, "claim": claim, "content": FACT, "source": "ASR"}],
                 "suggestions": ["重新确认日期"]}
     if "的 Critic" in prompt:
         return {"passed": True, "feedback": [], "missingRequirements": [],
@@ -109,8 +112,23 @@ def docker(*args):
     return subprocess.run(["docker", "compose", *args], check=True, timeout=90)
 
 
+def runs():
+    result = subprocess.run(
+        ["docker", "compose", "exec", "-T", "mysql", "sh", "-c",
+         'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" -N -B "$MYSQL_DATABASE"'],
+        input="SELECT run_id FROM analysis_runs;", capture_output=True, text=True,
+        check=True, timeout=15)
+    return result.stdout.splitlines()
+
+
+def scrape():
+    req = urllib.request.Request(BASE + "/ops/metrics", headers={"Authorization": "Bearer " + os.environ["METRICS_TOKEN"]})
+    with urllib.request.urlopen(req, timeout=5) as response:
+        return dict(line.split() for line in response.read().decode().splitlines() if not line.startswith("#"))
+
+
 def exercise():
-    global token
+    global token, process
     wait_ready()
     account = {"username": "integration", "nickname": "Test", "password": secrets.token_hex(12)}
     api("/user/register", "POST", account)
@@ -134,13 +152,23 @@ def exercise():
     try:
         api("/analysis/ai", "POST", **goal)
         assert api("/analysis/analysis-status", **goal)["state"] in ("QUEUED", "PROCESSING")
+        assert int(scrape()["dovideo_dispatch_errors_total"]) > 0
+        pending = runs()
+        assert len(pending) == 1
+        process.terminate()
+        process.wait(timeout=65)
+        assert runs() == pending
     finally:
         docker("start", "rmqbroker")
+    process = subprocess.Popen(command, stdout=log, stderr=log)
     wait_ready()
     assert FACT in api("/analysis/analysis-events", **goal)["result"]
     assert api("/analysis/analysis-status", **goal)["state"] == "COMPLETED"
     assert api("/analysis/agent-plan", **goal)["tasks"]
-    assert api("/analysis/agent-evaluation", **goal)["criticPassed"]
+    assert DRAFTS == ["项目会议决定按期发布", FACT], DRAFTS
+    evaluation = api("/analysis/agent-evaluation", **goal)
+    assert evaluation["criticPassed"] and evaluation["semanticStatus"] == "DIRECT_QUOTE"
+    assert not runs()
     trace = api("/analysis/agent-trace", **goal)
     assert trace["traceId"] and trace["distributedTraceId"] == "c" * 32
     assert trace["counters"]["inputTokensReported"] >= 80
@@ -149,11 +177,8 @@ def exercise():
         raise AssertionError("metrics must require authentication")
     except urllib.error.HTTPError as exc:
         assert exc.code == 401
-    req = urllib.request.Request(BASE + "/ops/metrics", headers={"Authorization": "Bearer " + os.environ["METRICS_TOKEN"]})
-    with urllib.request.urlopen(req, timeout=5) as response:
-        metrics = dict(line.split() for line in response.read().decode().splitlines() if not line.startswith("#"))
-        assert int(metrics["dovideo_model_tokens_total"]) > 0
-        assert int(metrics["dovideo_dispatch_errors_total"]) > 0
+    assert int(scrape()["dovideo_model_tokens_total"]) > 0
+    assert trace["counters"]["criticEvidenceRefreshes"] == 1
     assert api("/analysis/evidence-search", id=media, query="延期发布")
     assert FACT in api("/analysis/evidence-detail", id=media, startMs=0)["transcript"]
     vector = urllib.request.Request(os.environ["QDRANT_URL"] + "/collections/video_chunks",
@@ -170,7 +195,7 @@ def exercise():
     api("/media/delete", "DELETE", id=media)
     assert not api("/media/list")
     api("/user/logout", "POST")
-    print("PASS: upload, broker outage, replay, SSE, vector search, revision, deletion")
+    print("PASS: upload, broker outage, process restart, replay, false claim correction, SSE, vector search, revision, deletion")
 
 
 if __name__ == "__main__":
@@ -182,7 +207,8 @@ if __name__ == "__main__":
     threading.Thread(target=models.serve_forever, daemon=True).start()
     agent = "-javaagent:" + os.environ["JACOCO_AGENT"] + "=includes=com.example.server.*,append=true,destfile=" + os.environ["COVERAGE"]
     with open("server.log", "wb") as log:
-        process = subprocess.Popen(["java", agent, "-jar", sys.argv[1]], stdout=log, stderr=log)
+        command = ["java", agent, "-jar", sys.argv[1]]
+        process = subprocess.Popen(command, stdout=log, stderr=log)
         try:
             exercise()
         except Exception:

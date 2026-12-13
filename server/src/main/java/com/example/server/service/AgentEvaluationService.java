@@ -64,35 +64,34 @@ public class AgentEvaluationService {
             : state.critique().passed() ? "PASSED" : "NEEDS_REVIEW");
     metrics.put("citationMatchRate", evidenceSupportRate(context, result));
     metrics.put("timestampCoverageRate", timestampCoverageRate(context, result));
-    metrics.put("evidenceSupportRate", evidenceSupportRate(context, result));
+    metrics.put("evidenceSupportRate", metrics.get("citationMatchRate"));
     var counts =
         new java.util.EnumMap<EvidenceVerificationService.Verdict, Integer>(
             EvidenceVerificationService.Verdict.class);
     int total = result == null ? 0 : result.conclusions().size();
     if (result != null)
       for (String claim : result.conclusions()) {
-        var verdict =
-            result.evidence().stream()
-                .map(e -> evidenceVerificationService.check(context, claim, e))
-                .max(java.util.Comparator.naturalOrder())
-                .orElse(EvidenceVerificationService.Verdict.MISSING);
+        var verdict = evidenceVerificationService.assess(context, claim, result, state.critique());
         counts.merge(verdict, 1, Integer::sum);
       }
     int direct = counts.getOrDefault(EvidenceVerificationService.Verdict.DIRECT, 0);
+    int reviewed = counts.getOrDefault(EvidenceVerificationService.Verdict.MODEL_REVIEWED, 0);
+    metrics.put("modelReviewedClaims", reviewed);
     int unknown = counts.getOrDefault(EvidenceVerificationService.Verdict.UNVERIFIED, 0);
     int conflicts = counts.getOrDefault(EvidenceVerificationService.Verdict.CONTRADICTED, 0);
-    metrics.put("claimBindingRate", total == 0 ? 0d : (double) (direct + unknown) / total);
+    metrics.put(
+        "claimBindingRate", total == 0 ? 0d : (double) (direct + unknown + reviewed) / total);
     metrics.put("claimEvidenceSupportRate", total == 0 ? 0d : (double) direct / total);
     metrics.put("contradictedClaims", conflicts);
     metrics.put("unverifiedClaims", unknown);
-    metrics.put("missingClaims", total - direct - unknown - conflicts);
+    metrics.put("missingClaims", total - direct - unknown - reviewed - conflicts);
     metrics.put(
         "semanticStatus",
         conflicts > 0
             ? "CONTRADICTED"
-            : total == 0 || direct + unknown < total
+            : total == 0 || direct + unknown + reviewed < total
                 ? "MISSING"
-                : unknown > 0 ? "UNVERIFIED" : "DIRECT_QUOTE");
+                : unknown > 0 ? "UNVERIFIED" : reviewed > 0 ? "MODEL_REVIEWED" : "DIRECT_QUOTE");
     metrics.put(
         "criticPassed", state != null && state.critique() != null && state.critique().passed());
     return metrics;

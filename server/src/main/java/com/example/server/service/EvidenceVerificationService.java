@@ -48,6 +48,7 @@ public class EvidenceVerificationService {
     MISSING,
     CONTRADICTED,
     UNVERIFIED,
+    MODEL_REVIEWED,
     DIRECT
   }
 
@@ -159,5 +160,37 @@ public class EvidenceVerificationService {
             .replace('−', '-')
             .replaceAll("[\\s，。！？、；：,!?;:]+", " ")
             .replace(" ", "");
+  }
+
+  Verdict assess(
+      VideoContext context,
+      String claim,
+      AnalysisResult result,
+      com.example.server.dto.AgentState.CriticResult critique) {
+    var checks =
+        critique == null
+            ? java.util.List.<com.example.server.dto.AgentState.ClaimCheck>of()
+            : critique.claimChecks().stream().filter(v -> claim.equals(v.claim())).toList();
+    Verdict best = Verdict.MISSING;
+    for (var citation : result.evidence()) {
+      Verdict local = check(context, claim, citation);
+      if (local == Verdict.MISSING) continue;
+      if (local == Verdict.CONTRADICTED) return local;
+      if (local == Verdict.DIRECT) best = local;
+      else if (best == Verdict.MISSING) best = Verdict.UNVERIFIED;
+    }
+    if (best == Verdict.MISSING || checks.isEmpty()) return best;
+    if (checks.size() != 1) return Verdict.UNVERIFIED;
+    var review = checks.getFirst();
+    if (review.timestampMs() == null
+        || review.rationale() == null
+        || review.rationale().isBlank()
+        || result.evidence().stream()
+            .noneMatch(
+                e -> e.timestampMs() == review.timestampMs() && supportsClaim(context, claim, e)))
+      return Verdict.UNVERIFIED;
+    if ("CONTRADICTED".equals(review.verdict())) return Verdict.CONTRADICTED;
+    if (!"ENTAILED".equals(review.verdict())) return Verdict.UNVERIFIED;
+    return best == Verdict.DIRECT ? best : Verdict.MODEL_REVIEWED;
   }
 }

@@ -100,7 +100,14 @@ class ReviewRegressionTest {
             List.of(new AnalysisResult.Evidence(0, "ASR", "evidence", "claim")),
             null,
             null);
-    var ok = new AgentState.CriticResult(true, null, null, null, null);
+    var ok =
+        new AgentState.CriticResult(
+            true,
+            null,
+            null,
+            null,
+            null,
+            List.of(new AgentState.ClaimCheck("claim", 0L, "ENTAILED", "fixture rationale")));
     var draft = new AgentState("g", plan, res, null, 1);
     var loop =
         new AgentLoopService(

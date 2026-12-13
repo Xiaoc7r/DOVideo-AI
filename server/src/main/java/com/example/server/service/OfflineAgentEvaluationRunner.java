@@ -70,6 +70,7 @@ public class OfflineAgentEvaluationRunner implements ApplicationRunner {
                 && Boolean.TRUE.equals(metrics.get("criticPassed"))
                 && ((Number) metrics.get("claimBindingRate")).doubleValue() == 1.0
                 && ((Number) metrics.get("contradictedClaims")).intValue() == 0
+                && ((Number) metrics.get("unverifiedClaims")).intValue() == 0
                 && keywordCoverage >= 0.8
                 && task.matches(state.result());
         tally.accept(success ? 1 : 0);
