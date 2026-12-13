@@ -20,6 +20,7 @@
   <a href="#系统流程">系统流程</a> ·
   <a href="#本地运行">本地运行</a> ·
   <a href="./docs/infistar.md">Infistar 接入</a> ·
+  <a href="#合作推荐">合作推荐</a> ·
   <a href="#赞助">赞助</a>
 </p>
 
@@ -163,6 +164,26 @@ sequenceDiagram
 | 数据与存储 | MySQL 8、MinIO、Qdrant | 业务数据、视频对象、Checkpoint 与向量检索 |
 | 视频与 AI | FFmpeg、Tesseract、LangChain4j、DeepSeek、TeleSpeechASR、BGE-M3 | 音视频处理、多模态解析、Agent 推理与 Embedding |
 | 部署 | Docker Compose | 本地中间件编排 |
+
+---
+
+## 合作推荐
+
+<p align="center">
+  <a href="https://mozhenzhen.com/go/dovideo-ai">
+    <img src="docs/images/mozhenzhen-dovideo-ai.png" width="100%" alt="DOVideo-AI × 模真真">
+  </a>
+</p>
+
+🐼 **合作推荐：买 AI 别花冤枉钱！怕买贵？怕假模型？怕被坑？花钱前先查【模真真】**
+
+> 本次合作为免费资源互换，以下文案由模真真提供。
+
+- 🏷️ **怕花冤枉钱买贵了？【比价】** 2000+ 模型 · 35 万+ 渠道，官方订阅、按量 API 与套餐换算同台对比，哪家便宜直接排好。
+- 🛡️ **怕买到掺假、降智模型？【验真】** 5000+ 中转站 · 10 万份报告，看真实用户口碑、查模型真假，查清套壳和降智。
+- 🧭 **怕买号被坑？【买号/充值导航】** 1200+ 号商 · 2 万+ 商品（成品号/代充/团队席位），买前看清价格、发货速度与售后质保。
+- 🎁 **想找免费额度？【羊毛】** 每天更新免费额度和羊毛活动，整理公益站合集，免费额度随时领。
+- ⭐ **全部免费 · 模真真自己不卖任何 AI 服务，排名只看数据** 👉 去查一查：[mozhenzhen.com](https://mozhenzhen.com/go/dovideo-ai)
 
 ---
 

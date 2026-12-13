@@ -94,6 +94,12 @@ public class VideoContextService {
       telemetry.increment(traceId, "frameBudget", frameLimit);
       Files.createDirectories(workDir);
       Files.createFile(workDir.resolve(".dovideo-context"));
+      // 提交前读取预算，避免到期异常绕过两个已提交分支的取消和清理。
+      long remainingMillis = AgentExecutionBudget.remainingMillis();
+      long branchLimitMillis = TimeUnit.MINUTES.toMillis(60);
+      long deadline =
+          System.nanoTime()
+              + TimeUnit.MILLISECONDS.toNanos(Math.min(branchLimitMillis, remainingMillis));
       // 两条分支各跑各的，单路挂掉还能带着另一半信息继续往下走。
       Future<BranchResult<TranscriptSegment>> transcriptFuture =
           submitBranch(
@@ -115,11 +121,6 @@ public class VideoContextService {
                       durationMs,
                       frameLimit));
       try {
-        long deadline =
-            System.nanoTime()
-                + TimeUnit.MILLISECONDS.toNanos(
-                    Math.min(
-                        TimeUnit.MINUTES.toMillis(60), AgentExecutionBudget.remainingMillis()));
         BranchResult<TranscriptSegment> transcriptResult = awaitBranch(transcriptFuture, deadline);
         BranchResult<FramePart> frameResult = awaitBranch(frameFuture, deadline);
         return finishContext(
@@ -132,6 +133,8 @@ public class VideoContextService {
             durationMs);
       } catch (TimeoutException e) {
         cleanupWorkDir = cancelBranches(branchesFinished, transcriptFuture, frameFuture);
+        if (remainingMillis <= branchLimitMillis)
+          throw new AgentExecutionBudget.DeadlineExceededException("视频上下文构建已耗尽任务时长预算");
         throw new IllegalStateException("VideoContext 分支处理超过总时间预算", e);
       } catch (InterruptedException e) {
         cleanupWorkDir = cancelBranches(branchesFinished, transcriptFuture, frameFuture);
@@ -143,6 +146,7 @@ public class VideoContextService {
       }
     } catch (Exception e) {
       deleteEvidenceFrames(uploadedEvidenceFrames);
+      if (e instanceof AgentExecutionBudget.DeadlineExceededException deadline) throw deadline;
       throw new IllegalStateException("VideoContext 构建失败", e);
     } finally {
       var reservation = lease;

@@ -27,6 +27,7 @@ class VideoAnalysisConsumerTest {
   }
 
   private final AiService ai = mock(AiService.class);
+  private final AnalysisRuns runs = mock(AnalysisRuns.class);
   private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
   private final AgentCheckpointService checkpoints = mock(AgentCheckpointService.class);
   private final MediaService media = mock(MediaService.class);
@@ -47,6 +48,49 @@ class VideoAnalysisConsumerTest {
     consumer =
         new VideoAnalysisConsumer(
             runs, ai, redisson, redis, checkpoints, mq, failures, media, events, "dead-letter", 2);
+  }
+
+  @Test
+  void mediaDeadlineFinishesRunWithoutRequestingRedelivery() {
+    var msg = new AnalysisTaskMsg(7L, AnalysisTaskMsg.START_ANALYSIS, "media-7", "goal");
+    msg.setRunId("run-7");
+    when(runs.begin(anyString(), eq("run-7"))).thenReturn(1);
+    when(media.exists(7L)).thenReturn(true);
+    doThrow(new AgentExecutionBudget.DeadlineExceededException("expired"))
+        .when(ai)
+        .asyncAnalyze(7L, "goal", AnalysisMode.GENERAL);
+
+    when(failures.recordAndFinish(
+            eq(msg),
+            eq(1L),
+            isA(AgentExecutionBudget.DeadlineExceededException.class),
+            eq(false),
+            any(Runnable.class)))
+        .thenAnswer(
+            call -> {
+              call.getArgument(4, Runnable.class).run();
+              return true;
+            });
+    assertDoesNotThrow(() -> consumer.onMessage(msg));
+
+    verify(checkpoints).saveStage(7L, "goal", AnalysisMode.GENERAL, TaskStage.BUDGET_EXHAUSTED);
+    verify(failures)
+        .recordAndFinish(
+            eq(msg),
+            eq(1L),
+            isA(AgentExecutionBudget.DeadlineExceededException.class),
+            eq(false),
+            any(Runnable.class));
+    verify(runs, never()).finish(anyString());
+    verify(events)
+        .publishAnalysis(
+            eq(7L),
+            eq("goal"),
+            eq(AnalysisMode.GENERAL),
+            argThat(status -> status.state() == TaskStatus.State.FAILED),
+            eq(TaskStage.BUDGET_EXHAUSTED));
+    verify(lock).unlock();
+    verifyNoInteractions(mq);
   }
 
   @Test
@@ -157,7 +201,6 @@ class VideoAnalysisConsumerTest {
     verify(lock).unlock();
   }
 
-  private final AnalysisRuns runs = mock(AnalysisRuns.class);
   private final FailedAnalysisTaskService failures = mock(FailedAnalysisTaskService.class);
 
   @Test
