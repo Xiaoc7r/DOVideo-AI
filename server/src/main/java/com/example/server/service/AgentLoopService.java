@@ -348,7 +348,7 @@ public class AgentLoopService {
         && presentKeys.containsAll(profile.requiredSectionKeys());
   }
 
-  AgentState.CriticResult enforceEvidenceBounds(
+  private AgentState.CriticResult enforceEvidenceBounds(
       VideoContext context, AnalysisResult result, AgentState.CriticResult critique) {
     critique = normalizeCritique(critique);
     boolean hasDeclaredProblems =

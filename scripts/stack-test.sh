@@ -3,7 +3,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 sandbox="$(mktemp -d)"
-export COMPOSE_PROJECT_NAME="dovideo-it-$$"
+export COMPOSE_PROJECT_NAME="dovideo-it-$(openssl rand -hex 6)"
 export COMPOSE_PROFILES=vector
 cd "$sandbox"
 mkdir scripts
@@ -23,12 +23,11 @@ export METRICS_ENABLED=true METRICS_TOKEN="$(openssl rand -hex 24)"
 bash scripts/dev-up.sh
 (
   cd "$root/server"
-  ./mvnw --version || { sleep 5; ./mvnw --version; }
-  ./mvnw -B org.jacoco:jacoco-maven-plugin:0.8.13:prepare-agent package
+  bash ../scripts/ci-maven.sh -B org.jacoco:jacoco-maven-plugin:0.8.13:prepare-agent package
 )
 export JACOCO_AGENT="$HOME/.m2/repository/org/jacoco/org.jacoco.agent/0.8.13/org.jacoco.agent-0.8.13-runtime.jar"
 export COVERAGE="$root/server/target/jacoco.exec"
 python3 -u "$root/scripts/stack_test.py" "$root"/server/target/server-*.jar
 cd "$root/server"
-./mvnw -B org.jacoco:jacoco-maven-plugin:0.8.13:report
+bash ../scripts/ci-maven.sh -B org.jacoco:jacoco-maven-plugin:0.8.13:report
 python3 ../scripts/check-coverage.py target/site/jacoco/jacoco.xml --stack

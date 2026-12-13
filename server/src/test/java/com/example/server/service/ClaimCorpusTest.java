@@ -1,8 +1,11 @@
 package com.example.server.service;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 import com.example.server.dto.*;
+import com.example.server.service.mode.ModeRegistry;
+import com.example.server.utils.DeepSeekUtils;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -29,11 +32,43 @@ class ClaimCorpusTest {
     var eval = new AgentEvaluationService(null, new EvidenceVerificationService());
     var task = row.task();
     assertTrue(row.quote().contains(row.keyword()));
+    var profile = new ModeRegistry().of(AnalysisMode.fromRequest(task.mode()));
+    var sections =
+        profile.requiredSectionKeys().stream()
+            .map(key -> new AnalysisResult.Section(key, key, List.of(row.quote())))
+            .toList();
+    var model = mock(DeepSeekUtils.class);
+    var telemetry = mock(AgentTelemetry.class);
+    when(telemetry.currentUsage()).thenReturn(new AgentTelemetry.BudgetUsage(0, 0));
+    when(model.plan(any(), any()))
+        .thenReturn(new AgentState.AgentPlan(row.topic(), List.of(row.topic())));
+    when(model.critique(any(), any(), any(), any()))
+        .thenReturn(new AgentState.CriticResult(true, null, null, null, null));
+    var loop =
+        new AgentLoopService(
+            model,
+            new LongVideoContextService(telemetry, null, null, null, null),
+            null,
+            telemetry,
+            new EvidenceVerificationService(),
+            null,
+            2,
+            20000,
+            10000,
+            0);
+    var correct =
+        new AnalysisResult(
+            row.topic(),
+            List.of(row.quote()),
+            List.of(new AnalysisResult.Evidence(5000, row.source(), row.quote(), row.quote())),
+            List.of(),
+            sections);
+
     for (String claim : List.of(row.quote(), row.unsupported())) {
       boolean valid = claim.equals(row.quote());
       var citation = new AnalysisResult.Evidence(5000, row.source(), row.quote(), claim);
       var result =
-          new AnalysisResult("title", List.of(claim), List.of(citation), List.of(), List.of());
+          new AnalysisResult("title", List.of(claim), List.of(citation), List.of(), sections);
       var state =
           new AgentState(
               "goal", null, result, new AgentState.CriticResult(true, null, null, null, null), 1);
@@ -41,12 +76,13 @@ class ClaimCorpusTest {
       assertEquals(1d, metrics.get("citationMatchRate"));
       assertEquals(valid ? 1d : 0d, metrics.get("claimEvidenceSupportRate"));
       assertEquals(valid, task.matches(result));
-      // A blanket positive Critic must not validate an unsupported paraphrase.
-      var loop =
-          new AgentLoopService(
-              null, null, null, null, new EvidenceVerificationService(), null, 1, 20000, 10000, 0);
-      assertEquals(
-          valid, loop.enforceEvidenceBounds(task.context(), result, state.critique()).passed());
+      // A blanket positive Critic cannot certify an unsupported paraphrase.
+      when(model.execute(any(), any(), any(), any())).thenReturn(result, correct);
+      var outcome = loop.run(null, task.context(), profile);
+      assertEquals(valid ? 1 : 2, outcome.round());
+      assertTrue(outcome.critique().passed());
+      assertEquals(List.of(row.quote()), outcome.result().conclusions());
+      assertTrue(task.matches(outcome.result()));
       if (List.of("项目进度", "签署状态", "接待人", "办公时间", "销量", "库存", "授权", "预算", "接送方向", "配音", "定价")
               .contains(row.topic())
           && !valid) assertEquals("CONTRADICTED", metrics.get("semanticStatus"));
