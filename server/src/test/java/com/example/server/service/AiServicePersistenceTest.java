@@ -12,12 +12,57 @@ import com.example.server.service.mode.ModeRegistry;
 import com.example.server.utils.DeepSeekUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 class AiServicePersistenceTest {
+  @Test
+  void contextLockWaitRespectsDeadlineAndPropagatesExpiryToConsumer() throws Exception {
+    var mapper = mock(MediaFileMapper.class);
+    var file = new MediaFile();
+    file.setId(7L);
+    when(mapper.selectById(7L)).thenReturn(file);
+    var redis = mock(StringRedisTemplate.class, RETURNS_DEEP_STUBS);
+    when(redis.opsForValue().get(anyString())).thenReturn(null);
+    var redisson = mock(RedissonClient.class);
+    var lock = mock(RLock.class);
+    when(redisson.getLock(anyString())).thenReturn(lock);
+    when(lock.tryLock(250, TimeUnit.MILLISECONDS)).thenReturn(true);
+    when(lock.isHeldByCurrentThread()).thenReturn(true);
+    var contexts = mock(VideoContextService.class);
+    var service =
+        new AiService(
+            mapper,
+            contexts,
+            mock(LongVideoContextService.class),
+            mock(AgentLoopService.class),
+            mock(AgentCheckpointService.class),
+            mock(AgentTelemetry.class),
+            mock(MediaService.class),
+            mock(TaskEventService.class),
+            redisson,
+            redis,
+            mock(ModeRegistry.class),
+            mock(DeepSeekUtils.class),
+            new ObjectMapper());
+    try (var budget = mockStatic(AgentExecutionBudget.class, CALLS_REAL_METHODS)) {
+      budget
+          .when(AgentExecutionBudget::remainingMillis)
+          .thenReturn(250L)
+          .thenThrow(new AgentExecutionBudget.DeadlineExceededException("expired"));
+      assertThrows(
+          AgentExecutionBudget.DeadlineExceededException.class,
+          () -> service.asyncAnalyze(7L, "goal"));
+    }
+    verify(lock).tryLock(250, TimeUnit.MILLISECONDS);
+    verify(lock).unlock();
+    verifyNoInteractions(contexts);
+  }
+
   @Test
   void deletedMediaCannotCreateFailureCheckpointsButStillReleasesItsTrace() {
     AgentCheckpointService checkpoints = mock(AgentCheckpointService.class);

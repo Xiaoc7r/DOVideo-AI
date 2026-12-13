@@ -27,6 +27,7 @@ class VideoAnalysisConsumerTest {
   }
 
   private final AiService ai = mock(AiService.class);
+  private final AnalysisRuns runs = mock(AnalysisRuns.class);
   private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
   private final AgentCheckpointService checkpoints = mock(AgentCheckpointService.class);
   private final MediaService media = mock(MediaService.class);
@@ -46,7 +47,7 @@ class VideoAnalysisConsumerTest {
     when(values.increment(anyString())).thenReturn(1L);
     consumer =
         new VideoAnalysisConsumer(
-            mock(com.example.server.service.AnalysisRuns.class),
+            runs,
             ai,
             redisson,
             redis,
@@ -57,6 +58,24 @@ class VideoAnalysisConsumerTest {
             events,
             "dead-letter",
             2);
+  }
+
+  @Test
+  void mediaDeadlineFinishesRunWithoutRequestingRedelivery() {
+    var msg = new AnalysisTaskMsg(7L, AnalysisTaskMsg.START_ANALYSIS, "media-7", "goal");
+    msg.setRunId("run-7");
+    when(runs.begin(anyString(), eq("run-7"))).thenReturn(1);
+    when(media.exists(7L)).thenReturn(true);
+    doThrow(new AgentExecutionBudget.DeadlineExceededException("expired"))
+        .when(ai)
+        .asyncAnalyze(7L, "goal", AnalysisMode.GENERAL);
+
+    assertDoesNotThrow(() -> consumer.onMessage(msg));
+
+    verify(checkpoints).saveStage(7L, "goal", AnalysisMode.GENERAL, TaskStage.BUDGET_EXHAUSTED);
+    verify(runs).finish("run-7");
+    verify(lock).unlock();
+    verifyNoInteractions(mq);
   }
 
   @Test
