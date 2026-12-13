@@ -133,6 +133,7 @@ public class DeepSeekUtils {
               + modeSuffix("本次分析模式的额外拆解要求：", modeInstruction);
       return structuredChat("PLANNER", prompt, AgentState.AgentPlan.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("Agent 任务规划失败", e);
     }
   }
@@ -174,6 +175,7 @@ public class DeepSeekUtils {
               + modeSuffix("本次分析模式的额外拆解要求：", modeInstruction);
       return structuredChat("REPLANNER", prompt, AgentState.AgentPlan.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("Agent 任务重规划失败", e);
     }
   }
@@ -205,6 +207,7 @@ public class DeepSeekUtils {
               + modeSuffix("本次分析模式的额外拆解要求：", modeInstruction);
       return structuredChat("PLANNER_REPAIR", prompt, AgentState.AgentPlan.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("Agent 任务计划修复失败", e);
     }
   }
@@ -228,6 +231,7 @@ public class DeepSeekUtils {
               + goal;
       return structuredChat("RETRIEVAL_PLANNER", prompt, VideoRetrievalIntent.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("视频检索目标拆解失败", e);
     }
   }
@@ -259,6 +263,7 @@ public class DeepSeekUtils {
               + goal;
       return structuredChat("MODE_ROUTER", prompt, ModeClassification.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("意图路由分类失败", e);
     }
   }
@@ -278,6 +283,7 @@ public class DeepSeekUtils {
               + objectMapper.writeValueAsString(segments);
       return parseJson(chat("CHUNK_SUMMARY", prompt), VideoChunk.ChunkSummary.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("视频片段摘要失败", e);
     }
   }
@@ -329,6 +335,7 @@ public class DeepSeekUtils {
               + executeSuffix(modeInstruction);
       return structuredChat("EXECUTOR", prompt, AnalysisResult.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("Agent 执行失败", e);
     }
   }
@@ -389,6 +396,7 @@ public class DeepSeekUtils {
               + modeSuffix("本次审查模式的额外校验要求：", modeInstruction);
       return structuredChat("CRITIC", prompt, AgentState.CriticResult.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("Critic 校验失败", e);
     }
   }

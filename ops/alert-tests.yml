@@ -1,0 +1,37 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'dovideo_oldest_run_seconds{instance="worker"}'
+        values: '4500 4501+1x6'
+      - series: 'dovideo_unresolved_failures{instance="worker"}'
+        values: '1+0x12'
+      - series: 'dovideo_dispatch_errors_total{instance="worker"}'
+        values: '0 1 2 3 4'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DOVideoRunStalled
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DOVideoRunStalled
+        exp_alerts:
+          - exp_labels: { instance: worker, severity: critical }
+            exp_annotations: { summary: "分析任务超过默认时限，请检查消费端和检查点" }
+      - eval_time: 9m
+        alertname: DOVideoUnresolvedFailures
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: DOVideoUnresolvedFailures
+        exp_alerts:
+          - exp_labels: { instance: worker, severity: warning }
+            exp_annotations: { summary: "存在待处理失败记录，请核对原因后按需重放" }
+      - eval_time: 4m
+        alertname: DOVideoDeliveryErrors
+        exp_alerts:
+          - exp_labels: { instance: worker, severity: warning }
+            exp_annotations: { summary: "检查 RocketMQ 路由、投递及失败台账" }
+      - eval_time: 10m
+        alertname: DOVideoDeliveryErrors
+        exp_alerts: []

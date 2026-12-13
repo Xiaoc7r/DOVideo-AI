@@ -569,6 +569,7 @@ public class AgentLoopService {
   private AgentExecutionBudget.DeadlineExceededException findDeadline(Throwable error) {
     Throwable current = error;
     for (int depth = 0; current != null && depth < 16; depth++) {
+      if (current instanceof BudgetExceededException exhausted) throw exhausted;
       if (current instanceof AgentExecutionBudget.DeadlineExceededException deadline) {
         return deadline;
       }

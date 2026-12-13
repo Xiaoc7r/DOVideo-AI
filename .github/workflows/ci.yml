@@ -78,7 +78,12 @@ jobs:
           node-version: "22"
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg tesseract-ocr tesseract-ocr-chi-sim
       - name: Validate alert rules
-        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/ops:/rules:ro" prom/prometheus:v3.5.0 check rules /rules/alerts.yml
+        run: |
+          check_prometheus() {
+            docker run --rm --entrypoint /bin/promtool -w /rules -v "$PWD/ops:/rules:ro" prom/prometheus:v3.5.0 "$@"
+          }
+          check_prometheus check rules alerts.yml
+          check_prometheus test rules alert-tests.yml
       - name: Exercise real services, broker recovery and API
         run: bash scripts/stack-test.sh
       - uses: actions/upload-artifact@v4

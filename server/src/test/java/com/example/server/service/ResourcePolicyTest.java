@@ -87,4 +87,34 @@ class ResourcePolicyTest {
     var controller = new MetricsController(null, "x".repeat(25));
     assertEquals(401, controller.metrics("Bearer " + "y".repeat(25)).getStatusCode().value());
   }
+
+  @Test
+  void modelPreflightMustStopBeforeSubmittingOrWrappingTheFailure() {
+    var executor = mock(org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor.class);
+    var json = new ObjectMapper();
+    var telemetry = new AgentTelemetry(null, json);
+    var model =
+        new com.example.server.utils.DeepSeekUtils(
+            "fixture", "http://127.0.0.1:1/v1", "test", 1, 0, 0, 0, 1, telemetry, json, executor);
+    var context =
+        new com.example.server.dto.VideoContext(
+            "fixture",
+            "goal",
+            java.util.List.of(
+                new com.example.server.dto.VideoContext.VideoSegment(
+                    0, 1000, "fixture", null, null)));
+    var exhausted =
+        assertThrows(AgentLoopService.BudgetExceededException.class, () -> model.plan(context));
+    verifyNoInteractions(executor);
+    var loop = new AgentLoopService(model, null, null, telemetry, null, null, 1, 10000, 1, 0);
+    assertSame(
+        exhausted,
+        assertThrows(
+            AgentLoopService.BudgetExceededException.class,
+            () ->
+                loop.executeWithinBudget(
+                    () -> {
+                      throw new IllegalStateException("wrapped", exhausted);
+                    })));
+  }
 }

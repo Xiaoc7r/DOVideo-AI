@@ -81,12 +81,11 @@ public class AnalysisRuns {
   public void dispatch(AnalysisTaskMsg msg) {
     if (msg.getDeadlineEpochMs() > 0
         && msg.getDeadlineEpochMs() <= System.currentTimeMillis()
-        && db.queryForList(
-                    "SELECT 1 FROM analysis_runs WHERE run_id=? AND attempts=0",
-                    Integer.class,
-                    msg.getRunId())
-                .size()
-            > 0) return;
+        && !db.queryForList(
+                "SELECT 1 FROM analysis_runs WHERE run_id=? AND attempts=0",
+                Integer.class,
+                msg.getRunId())
+            .isEmpty()) return;
     try {
       mq.convertAndSend(topic, msg);
       db.update(

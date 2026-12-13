@@ -168,7 +168,13 @@ def exercise():
     assert DRAFTS == ["项目会议决定按期发布", FACT], DRAFTS
     evaluation = api("/analysis/agent-evaluation", **goal)
     assert evaluation["criticPassed"] and evaluation["semanticStatus"] == "DIRECT_QUOTE"
-    assert not runs()
+    # SSE is published before the worker releases its record and lock.
+    for _ in range(50):
+        if not runs():
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("completed run retained after publication")
     trace = api("/analysis/agent-trace", **goal)
     assert trace["traceId"] and trace["distributedTraceId"] == "c" * 32
     assert trace["counters"]["inputTokensReported"] >= 80
