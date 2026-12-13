@@ -68,7 +68,7 @@ public class MediaProcessRunner {
         }
       }
     } finally {
-      if (logPath == null) java.nio.file.Files.deleteIfExists(output);
+      if (logPath == null) deleteTemporaryOutput(output);
     }
   }
 
@@ -173,7 +173,36 @@ public class MediaProcessRunner {
       if (!Double.isFinite(duration) || duration <= 0) throw new IllegalArgumentException("视频时长无效");
       return new Metadata(Math.max(1, Math.round(duration * 1000)), audio);
     } finally {
-      java.nio.file.Files.deleteIfExists(path);
+      deleteTemporaryOutput(path);
+    }
+  }
+
+  /**
+   * Windows may keep a redirected output handle briefly after process termination. A cleanup error
+   * must not replace the execution failure or cause a second analysis.
+   */
+  public static void deleteTemporaryOutput(Path path) {
+    boolean interrupted = Thread.interrupted();
+    try {
+      for (int attempt = 0; ; attempt++) {
+        try {
+          java.nio.file.Files.deleteIfExists(path);
+          return;
+        } catch (IOException failure) {
+          if (attempt == 4) {
+            org.slf4j.LoggerFactory.getLogger(MediaProcessRunner.class)
+                .warn("media_temp_cleanup_failed file={}", path.getFileName(), failure);
+            return;
+          }
+          try {
+            Thread.sleep(10L << attempt);
+          } catch (InterruptedException e) {
+            interrupted = true;
+          }
+        }
+      }
+    } finally {
+      if (interrupted) Thread.currentThread().interrupt();
     }
   }
 

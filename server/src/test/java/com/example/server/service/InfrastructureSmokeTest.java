@@ -37,6 +37,44 @@ class InfrastructureSmokeTest {
   }
 
   @Test
+  @EnabledIfEnvironmentVariable(named = "DOVIDEO_MEDIA_IT", matches = "1")
+  void realFfmpegPreservesDeadlineAndReleasesProcessSlot() throws Exception {
+    var runner = new MediaProcessRunner(1, 1, "");
+    try (var budget = AgentExecutionBudget.open(400)) {
+      assertThrows(
+          AgentExecutionBudget.DeadlineExceededException.class,
+          () ->
+              runner.ffmpeg(
+                  List.of(
+                      "-v",
+                      "error",
+                      "-re",
+                      "-f",
+                      "lavfi",
+                      "-i",
+                      "color=c=black:s=160x90:r=10:d=6",
+                      "-f",
+                      "null",
+                      "-"),
+                  null,
+                  Duration.ofSeconds(10)));
+    }
+    runner.ffmpeg(
+        List.of(
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=160x90:r=10:d=1",
+            "-f",
+            "null",
+            "-"),
+        null,
+        Duration.ofSeconds(5));
+  }
+
+  @Test
   @EnabledIfEnvironmentVariable(named = "DOVIDEO_IT_PORT", matches = "[0-9]+")
   void freshMigrationsThenIdempotentDeliveryAndLegacyColumns() throws Exception {
     String url =

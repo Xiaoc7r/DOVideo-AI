@@ -455,7 +455,7 @@ public class VideoContextService {
       Thread.currentThread().interrupt();
       throw e;
     } finally {
-      Files.deleteIfExists(logPath);
+      MediaProcessRunner.deleteTemporaryOutput(logPath);
     }
   }
 

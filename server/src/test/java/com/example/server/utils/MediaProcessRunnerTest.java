@@ -181,4 +181,17 @@ class MediaProcessRunnerTest {
     }
     assertEquals(0, runner.run(command("exclusive"), Duration.ofSeconds(10)));
   }
+
+  @Test
+  void cleanupPreservesThreadInterruption() throws Exception {
+    var file = Files.createTempFile(directory, "diagnostics-", ".log");
+    Thread.currentThread().interrupt();
+    try {
+      MediaProcessRunner.deleteTemporaryOutput(file);
+      assertTrue(Thread.currentThread().isInterrupted());
+    } finally {
+      Thread.interrupted();
+    }
+    assertFalse(Files.exists(file));
+  }
 }
