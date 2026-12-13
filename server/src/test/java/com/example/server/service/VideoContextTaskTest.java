@@ -1,14 +1,59 @@
 package com.example.server.service;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
+import com.example.server.utils.MediaProcessRunner;
+import com.example.server.utils.MinioUtils;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 class VideoContextTaskTest {
+  private VideoContextService contextWithQueuedBranches(ThreadPoolTaskExecutor executor)
+      throws Exception {
+    var storage = mock(MinioUtils.class);
+    when(storage.readableSource("video")).thenReturn("input");
+    var processes = mock(MediaProcessRunner.class);
+    when(processes.probe("input")).thenReturn(new MediaProcessRunner.Metadata(1000, true));
+    return new VideoContextService(null, null, storage, executor, executor, null, processes);
+  }
+
+  @Test
+  void expiredBudgetAfterProbeDoesNotSubmitEitherBranch() throws Exception {
+    var executor = mock(ThreadPoolTaskExecutor.class);
+    var service = contextWithQueuedBranches(executor);
+    try (var budget = mockStatic(AgentExecutionBudget.class)) {
+      budget
+          .when(AgentExecutionBudget::remainingMillis)
+          .thenThrow(new AgentExecutionBudget.DeadlineExceededException("expired"));
+      assertThrows(
+          AgentExecutionBudget.DeadlineExceededException.class,
+          () -> service.build("video", "goal"));
+    }
+    verifyNoInteractions(executor);
+  }
+
+  @Test
+  void taskDeadlineCancelsBothQueuedBranches() throws Exception {
+    var executor = mock(ThreadPoolTaskExecutor.class);
+    var service = contextWithQueuedBranches(executor);
+    try (var budget = mockStatic(AgentExecutionBudget.class)) {
+      budget.when(AgentExecutionBudget::remainingMillis).thenReturn(1L);
+      assertThrows(
+          AgentExecutionBudget.DeadlineExceededException.class,
+          () -> service.build("video", "goal"));
+    }
+    var tasks = ArgumentCaptor.forClass(Runnable.class);
+    verify(executor, times(2)).execute(tasks.capture());
+    for (var task : tasks.getAllValues()) assertTrue(((Future<?>) task).isCancelled());
+  }
+
   @Test
   void cancellationBeforeExecutionReleasesCompletionExactlyOnceWithoutRunningWork() {
     CountDownLatch completed = new CountDownLatch(1);

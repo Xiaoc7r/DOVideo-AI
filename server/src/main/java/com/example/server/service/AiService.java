@@ -158,6 +158,7 @@ public class AiService {
       if (e instanceof AgentLoopService.BudgetExceededException budgetExceeded) {
         throw budgetExceeded;
       }
+      if (e instanceof AgentExecutionBudget.DeadlineExceededException deadline) throw deadline;
       throw new IllegalStateException("AI analysis failed", e);
     } finally {
       telemetry.valueCurrent(
@@ -192,7 +193,12 @@ public class AiService {
     RLock contextLock = redissonClient.getLock(AnalysisTaskKeys.contextLock(contentHash));
     boolean locked = false;
     try {
-      locked = contextLock.tryLock(CONTEXT_LOCK_WAIT_SECONDS, TimeUnit.SECONDS);
+      long waitMillis =
+          Math.min(
+              TimeUnit.SECONDS.toMillis(CONTEXT_LOCK_WAIT_SECONDS),
+              AgentExecutionBudget.remainingMillis());
+      locked = contextLock.tryLock(waitMillis, TimeUnit.MILLISECONDS);
+      AgentExecutionBudget.check("视频上下文锁等待");
       // 无论是否抢到锁都要重查，且必须先查自身检查点：同一个 mediaId 换目标并发提交时，
       // 先完成者登记的归属正是这个 mediaId，只查归属索引会被 "owner == 自己" 判空而漏掉，
       // 于是又重跑一遍完整 ASR/OCR。
@@ -210,10 +216,10 @@ public class AiService {
         // RocketMQ 做跨时间重投：等对方落盘后，重投的这条消息会在上面两次复用检查中直接命中。
         telemetry.increment(traceId, "contextLockContentions", 1);
         log.warn(
-            "context_build_in_progress mediaId={} contentHash={} waitedSeconds={}",
+            "context_build_in_progress mediaId={} contentHash={} waitedMs={}",
             mediaFile.getId(),
             contentHash,
-            CONTEXT_LOCK_WAIT_SECONDS);
+            waitMillis);
         throw new IllegalStateException("同一视频的上下文正在构建中，稍后重试");
       }
       return buildContext(mediaFile, userGoal, traceId, contentHash, mode);
