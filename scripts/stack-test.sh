@@ -8,7 +8,7 @@ export COMPOSE_PROFILES=vector
 cd "$sandbox"
 mkdir scripts
 cp "$root"/docker-compose.yml .
-cp -R "$root"/rocketmq .
+cp -R "$root"/rocketmq "$root"/infra .
 cp "$root"/scripts/dev-up.sh scripts/
 cp "$root"/.env.example .env
 sed -i -E "s/=change-[^ ]*$/=$(openssl rand -hex 16)/; s/^SILICONFLOW_API_KEY=.*/SILICONFLOW_API_KEY=fixture/" .env
