@@ -3,6 +3,7 @@ package com.example.server.utils;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.example.server.exception.BusinessException;
+import com.example.server.service.AgentExecutionBudget;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -71,6 +72,12 @@ class MediaProcessRunnerTest {
                 () -> runner.run(command("exclusive"), Duration.ofMillis(50)));
         assertEquals(50300, busy.errorCode().code());
         assertFalse(Files.exists(directory.resolve("active")));
+        try (var budget = AgentExecutionBudget.open(75)) {
+          assertThrows(
+              AgentExecutionBudget.DeadlineExceededException.class,
+              () -> runner.run(command("exclusive"), Duration.ofSeconds(1)));
+          assertFalse(Files.exists(directory.resolve("active")));
+        }
         running.cancel(true);
         assertTrue(stopped.await(5, TimeUnit.SECONDS));
         assertTrue(interrupted.get());
@@ -158,5 +165,20 @@ class MediaProcessRunnerTest {
         "媒体处理磁盘空间不足", MediaProcessRunner.failureReason("source: No space left on device"));
     org.junit.jupiter.api.Assertions.assertEquals(
         "视频损坏或容器格式无效", MediaProcessRunner.failureReason("moov atom not found"));
+  }
+
+  @Test
+  void taskDeadlineStopsNativeProcessAndReturnsPermit() throws Exception {
+    var runner = new MediaProcessRunner(1, 1, "");
+    try (var budget = AgentExecutionBudget.open(250)) {
+      assertThrows(
+          AgentExecutionBudget.DeadlineExceededException.class,
+          () -> runner.run(command("sleep"), Duration.ofSeconds(2)));
+    }
+    if (Files.exists(directory.resolve("pid"))) {
+      var pid = Long.parseLong(Files.readString(directory.resolve("pid")));
+      assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
+    }
+    assertEquals(0, runner.run(command("exclusive"), Duration.ofSeconds(10)));
   }
 }

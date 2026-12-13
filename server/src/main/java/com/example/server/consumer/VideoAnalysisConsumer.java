@@ -6,6 +6,7 @@ import com.example.server.dto.AnalysisTaskMsg;
 import com.example.server.dto.TaskStage;
 import com.example.server.dto.TaskStatus;
 import com.example.server.service.AgentCheckpointService;
+import com.example.server.service.AgentExecutionBudget;
 import com.example.server.service.AgentLoopService;
 import com.example.server.service.AiService;
 import com.example.server.service.FailedAnalysisTaskService;
@@ -14,6 +15,7 @@ import com.example.server.service.TaskEventService;
 import com.example.server.utils.AnalysisTaskKeys;
 import java.time.Duration;
 import java.util.NoSuchElementException;
+import java.util.concurrent.TimeUnit;
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
 import org.apache.rocketmq.spring.core.RocketMQListener;
@@ -45,6 +47,7 @@ public class VideoAnalysisConsumer
   /** 应用级投递上限，需与注解上的 maxReconsumeTimes 保持一致。 */
   private static final int MAX_DELIVERY_ATTEMPTS = 3;
 
+  private static final long CONTENT_LOCK_MAX_MS = TimeUnit.SECONDS.toMillis(30);
   private static final Duration ACTIVE_TTL = Duration.ofHours(6);
 
   /** cause 链遍历深度上限，防御异常自引用导致的死循环。 */
@@ -149,7 +152,12 @@ public class VideoAnalysisConsumer
       if (!mediaService.exists(mediaId)) return;
       if (attempt > MAX_DELIVERY_ATTEMPTS) throw new IllegalStateException("执行次数已达上限");
       if (contentLock != null) {
-        contentAcquired = contentLock.tryLock(30, java.util.concurrent.TimeUnit.SECONDS);
+        long beforeWait = remainingTaskMillis(msg);
+        contentAcquired =
+            contentLock.tryLock(Math.min(CONTENT_LOCK_MAX_MS, beforeWait), TimeUnit.MILLISECONDS);
+        if (!contentAcquired && beforeWait <= CONTENT_LOCK_MAX_MS)
+          throw new AgentExecutionBudget.DeadlineExceededException("等待共享内容时已耗尽任务预算");
+        remainingTaskMillis(msg);
         if (!contentAcquired) throw new IllegalStateException("等待共享内容超时");
       }
       taskEventService.publishAnalysis(
@@ -161,7 +169,7 @@ public class VideoAnalysisConsumer
       if (msg.isRevision()) {
         if (!checkpointService.beginStagedRevision(mediaId, msg.getUserGoal(), mode)) {
           // The revision marker is removed after success. A broker redelivery after
-          // that point must acknowledge the saved result instead of retainRun forever.
+          // that point must acknowledge the saved result instead of retrying forever.
           AgentState completed = checkpointService.loadResult(mediaId, msg.getUserGoal(), mode);
           if (completed != null && completed.result() != null) {
             taskEventService.publishAnalysis(
@@ -199,12 +207,7 @@ public class VideoAnalysisConsumer
         }
       }
       saveStage(mediaId, msg.getUserGoal(), mode, TaskStage.CONSUMING);
-      long left =
-          msg.getDeadlineEpochMs() > 0
-              ? msg.getDeadlineEpochMs() - System.currentTimeMillis()
-              : 4500000;
-      if (left <= 0) throw new AgentLoopService.BudgetExceededException("任务已超过总时限");
-      try (var budget = com.example.server.service.AgentExecutionBudget.open(left)) {
+      try (var budget = AgentExecutionBudget.open(remainingTaskMillis(msg))) {
         aiService.asyncAnalyze(mediaId, msg.getUserGoal(), mode);
       }
 
@@ -229,7 +232,7 @@ public class VideoAnalysisConsumer
       retainRun = true;
       throw new IllegalStateException("等待共享分析结果时被中断，交由消息队列重试", e);
     } catch (AgentLoopService.BudgetExceededException
-        | com.example.server.service.AgentExecutionBudget.DeadlineExceededException e) {
+        | AgentExecutionBudget.DeadlineExceededException e) {
       retainRun = true;
       if (!failedTaskService.recordAndFinish(
           msg,
@@ -421,6 +424,13 @@ public class VideoAnalysisConsumer
         + msg.getContentHash()
         + " goalLength="
         + (msg.getUserGoal() == null ? 0 : msg.getUserGoal().length());
+  }
+
+  private static long remainingTaskMillis(AnalysisTaskMsg msg) {
+    if (msg.getDeadlineEpochMs() <= 0) return TimeUnit.MINUTES.toMillis(75);
+    long left = msg.getDeadlineEpochMs() - System.currentTimeMillis();
+    if (left <= 0) throw new AgentExecutionBudget.DeadlineExceededException("任务已超过总时限");
+    return left;
   }
 
   /**

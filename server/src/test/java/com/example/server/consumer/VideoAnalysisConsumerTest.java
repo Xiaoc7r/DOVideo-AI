@@ -108,12 +108,12 @@ class VideoAnalysisConsumerTest {
             new AnalysisResult("shared", List.of("done"), List.of(), List.of(), List.of()),
             null,
             1);
-    when(contentLock.tryLock(30, java.util.concurrent.TimeUnit.SECONDS)).thenReturn(true);
+    when(contentLock.tryLock(30000, java.util.concurrent.TimeUnit.MILLISECONDS)).thenReturn(true);
     when(values.get(AnalysisTaskKeys.completed(hash, digest))).thenReturn("6");
     when(checkpoints.loadResult(7L, "goal", AnalysisMode.GENERAL)).thenReturn(result);
     consumer.onMessage(new AnalysisTaskMsg(7L, AnalysisTaskMsg.START_ANALYSIS, hash, "goal"));
     var ordered = inOrder(contentLock, ai);
-    ordered.verify(contentLock).tryLock(30, java.util.concurrent.TimeUnit.SECONDS);
+    ordered.verify(contentLock).tryLock(30000, java.util.concurrent.TimeUnit.MILLISECONDS);
     ordered.verify(ai).asyncAnalyze(7L, "goal", AnalysisMode.GENERAL);
     verify(ai, never()).reuseResult(anyLong(), anyLong(), any(), any());
     verify(values).increment(AnalysisTaskKeys.attempts("media-7", digest));
@@ -130,7 +130,7 @@ class VideoAnalysisConsumerTest {
     when(media.exists(7L)).thenReturn(true);
     doThrow(new InterruptedException())
         .when(contentLock)
-        .tryLock(30, java.util.concurrent.TimeUnit.SECONDS);
+        .tryLock(30000, java.util.concurrent.TimeUnit.MILLISECONDS);
     try {
       assertThrows(
           IllegalStateException.class,
@@ -224,6 +224,56 @@ class VideoAnalysisConsumerTest {
     consumer.onMessage(msg);
     verifyNoInteractions(media, ai, events);
     verify(runs, never()).finish(anyString());
+    verify(lock).unlock();
+  }
+
+  @Test
+  void expiredAnalysisSkipsContentLockAndNeverRequeues() throws Exception {
+    var hash = "b".repeat(32);
+    var content = mock(RLock.class);
+    when(redisson.getLock(AnalysisTaskKeys.lock(hash, AnalysisTaskKeys.goalDigest("goal"))))
+        .thenReturn(content);
+    var msg = new AnalysisTaskMsg(7L, AnalysisTaskMsg.START_ANALYSIS, hash, "goal");
+    msg.setRunId("expired");
+    msg.setDeadlineEpochMs(1);
+    when(media.exists(7L)).thenReturn(true);
+    when(runs.begin(anyString(), eq("expired"))).thenReturn(1);
+    assertDoesNotThrow(() -> consumer.onMessage(msg));
+    verifyNoInteractions(content, ai, mq);
+    verify(failures)
+        .recordAndFinish(
+            eq(msg),
+            eq(1L),
+            isA(AgentExecutionBudget.DeadlineExceededException.class),
+            eq(false),
+            any());
+    verify(lock).unlock();
+  }
+
+  @Test
+  void sharedLockWaitIsBoundedByRemainingRunTime() throws Exception {
+    var hash = "c".repeat(32);
+    var content = mock(RLock.class);
+    when(redisson.getLock(AnalysisTaskKeys.lock(hash, AnalysisTaskKeys.goalDigest("goal"))))
+        .thenReturn(content);
+    var msg = new AnalysisTaskMsg(7L, AnalysisTaskMsg.START_ANALYSIS, hash, "goal");
+    msg.setRunId("bounded");
+    when(media.exists(7L)).thenReturn(true);
+    when(runs.begin(anyString(), eq("bounded"))).thenReturn(1);
+    msg.setDeadlineEpochMs(System.currentTimeMillis() + 5000);
+    assertDoesNotThrow(() -> consumer.onMessage(msg));
+    verify(content)
+        .tryLock(
+            longThat(millis -> millis > 0 && millis <= 5000),
+            eq(java.util.concurrent.TimeUnit.MILLISECONDS));
+    verify(failures)
+        .recordAndFinish(
+            eq(msg),
+            eq(1L),
+            isA(AgentExecutionBudget.DeadlineExceededException.class),
+            eq(false),
+            any());
+    verifyNoInteractions(ai, mq);
     verify(lock).unlock();
   }
 }

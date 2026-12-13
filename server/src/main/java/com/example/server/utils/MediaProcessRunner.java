@@ -2,6 +2,7 @@ package com.example.server.utils;
 
 import com.example.server.common.ErrorCode;
 import com.example.server.exception.BusinessException;
+import com.example.server.service.AgentExecutionBudget;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -74,9 +75,13 @@ public class MediaProcessRunner {
   public int run(ProcessBuilder builder, Duration timeout)
       throws IOException, InterruptedException {
     if (closed) throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "媒体工具服务正在关闭");
-    long deadline = System.nanoTime() + timeout.toNanos();
-    long admissionWait = Math.min(timeout.toNanos(), TimeUnit.SECONDS.toNanos(30));
+    long taskLimit = TimeUnit.MILLISECONDS.toNanos(AgentExecutionBudget.remainingMillis());
+    long limit = Math.min(timeout.toNanos(), taskLimit);
+    long deadline = System.nanoTime() + limit;
+    long admissionWait = Math.min(limit, TimeUnit.SECONDS.toNanos(30));
     if (!slots.tryAcquire(admissionWait, TimeUnit.NANOSECONDS)) {
+      if (admissionWait == taskLimit)
+        throw new AgentExecutionBudget.DeadlineExceededException("等待媒体工具时已耗尽任务预算");
       throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "媒体工具繁忙，请稍后重试");
     }
     Process process = null;
@@ -84,12 +89,13 @@ public class MediaProcessRunner {
       builder.environment().put("OMP_THREAD_LIMIT", threads);
       synchronized (active) {
         if (closed) throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "媒体工具服务正在关闭");
+        if (deadline - System.nanoTime() <= 0) throw timeoutFailure(limit == taskLimit);
         process = builder.start();
         active.add(process);
       }
       long remaining = deadline - System.nanoTime();
       if (remaining <= 0 || !process.waitFor(remaining, TimeUnit.NANOSECONDS)) {
-        throw new IllegalStateException("媒体工具执行超时");
+        throw timeoutFailure(limit == taskLimit);
       }
       return process.exitValue();
     } finally {
@@ -102,6 +108,12 @@ public class MediaProcessRunner {
         slots.release();
       }
     }
+  }
+
+  private static IllegalStateException timeoutFailure(boolean taskExpired) {
+    return taskExpired
+        ? new AgentExecutionBudget.DeadlineExceededException("媒体工具运行时已耗尽任务预算")
+        : new IllegalStateException("媒体工具执行超时");
   }
 
   @PreDestroy
