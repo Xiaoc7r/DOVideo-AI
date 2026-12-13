@@ -86,6 +86,7 @@ public class AgentLoopService {
     } catch (RuntimeException e) {
       AgentExecutionBudget.DeadlineExceededException deadline = findDeadline(e);
       if (deadline == null) throw e;
+      OperationCounter.BUDGET_REJECTIONS.increment();
       telemetry.incrementCurrent("budgetTerminations", 1);
       throw new BudgetExceededException(deadline.getMessage(), e);
     }

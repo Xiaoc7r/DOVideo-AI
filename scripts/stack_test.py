@@ -63,6 +63,8 @@ class Models(BaseHTTPRequestHandler):
 
 def api(path, method="GET", body=None, *, file=None, **params):
     headers = {"Authorization": "Bearer " + token} if token else {}
+    if path == "/analysis/ai":
+        headers["traceparent"] = "00-" + "c" * 32 + "-" + "d" * 16 + "-01"
     if body is not None:
         headers["Content-Type"] = "application/json"
         body = json.dumps(body).encode()
@@ -139,7 +141,19 @@ def exercise():
     assert api("/analysis/analysis-status", **goal)["state"] == "COMPLETED"
     assert api("/analysis/agent-plan", **goal)["tasks"]
     assert api("/analysis/agent-evaluation", **goal)["criticPassed"]
-    assert api("/analysis/agent-trace", **goal)["traceId"]
+    trace = api("/analysis/agent-trace", **goal)
+    assert trace["traceId"] and trace["distributedTraceId"] == "c" * 32
+    assert trace["counters"]["inputTokensReported"] >= 80
+    try:
+        urllib.request.urlopen(BASE + "/ops/metrics", timeout=5)
+        raise AssertionError("metrics must require authentication")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 401
+    req = urllib.request.Request(BASE + "/ops/metrics", headers={"Authorization": "Bearer " + os.environ["METRICS_TOKEN"]})
+    with urllib.request.urlopen(req, timeout=5) as response:
+        metrics = dict(line.split() for line in response.read().decode().splitlines() if not line.startswith("#"))
+        assert int(metrics["dovideo_model_tokens_total"]) > 0
+        assert int(metrics["dovideo_dispatch_errors_total"]) > 0
     assert api("/analysis/evidence-search", id=media, query="延期发布")
     assert FACT in api("/analysis/evidence-detail", id=media, startMs=0)["transcript"]
     vector = urllib.request.Request(os.environ["QDRANT_URL"] + "/collections/video_chunks",

@@ -1,0 +1,26 @@
+groups:
+  - name: dovideo
+    rules:
+      - alert: DOVideoUnavailable
+        expr: up{job="dovideo"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "分析服务或指标采集不可用" }
+      - alert: DOVideoDeliveryErrors
+        expr: increase(dovideo_dispatch_errors_total[5m]) >= 3 or increase(dovideo_dead_copy_errors_total[5m]) > 0
+        labels: { severity: warning }
+        annotations: { summary: "检查 RocketMQ 路由、投递及失败台账" }
+      - alert: DOVideoRunStalled
+        expr: dovideo_oldest_run_seconds > 4500
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "分析任务超过默认时限，请检查消费端和检查点" }
+      - alert: DOVideoUnresolvedFailures
+        expr: dovideo_unresolved_failures > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "存在待处理失败记录，请核对原因后按需重放" }
+      - alert: DOVideoResourcePressure
+        expr: increase(dovideo_media_rejections_total[10m]) + increase(dovideo_budget_rejections_total[10m]) >= 5
+        labels: { severity: warning }
+        annotations: { summary: "检查视频工作目录可用空间和模型预算" }

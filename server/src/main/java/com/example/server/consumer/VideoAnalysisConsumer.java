@@ -98,6 +98,14 @@ public class VideoAnalysisConsumer
 
   @Override
   public void onMessage(AnalysisTaskMsg msg) {
+    try (var scope =
+        new com.example.server.config.TraceScope(
+            msg == null ? null : msg.getTraceparent(), "analysis.consume")) {
+      consume(msg);
+    }
+  }
+
+  private void consume(AnalysisTaskMsg msg) {
     String rejection = rejectionReason(msg);
     if (rejection != null) {
       discardPoisonMessage(msg, rejection);
@@ -248,6 +256,7 @@ public class VideoAnalysisConsumer
         // 重试期间 active 不能掉，不然前端会以为任务结束，又塞进来一份相同工作。
         retainRun = true;
         if (msg.getRunId() == null) redisTemplate.expire(activeKey, ACTIVE_TTL);
+        com.example.server.service.OperationCounter.RETRIES.increment();
         saveStage(mediaId, msg.getUserGoal(), mode, TaskStage.RETRYING);
         taskEventService.publishAnalysis(
             mediaId,
@@ -274,6 +283,7 @@ public class VideoAnalysisConsumer
           try {
             rocketMQTemplate.convertAndSend(deadLetterTopic, msg);
           } catch (RuntimeException unavailable) {
+            com.example.server.service.OperationCounter.DEAD_COPY_ERRORS.increment();
             log.warn("dead_letter_copy_unavailable mediaId={}", mediaId, unavailable);
           }
           taskEventService.publishAnalysis(

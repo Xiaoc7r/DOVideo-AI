@@ -59,6 +59,8 @@ public class DeepSeekUtils {
   private final AgentTelemetry telemetry;
   private final ThreadPoolTaskExecutor modelCallExecutor;
   private final long modelTimeoutMs;
+  private final double maxCost;
+  private final long maxTokens;
   private final double inputPricePerMillion;
   private final double outputPricePerMillion;
 
@@ -70,12 +72,20 @@ public class DeepSeekUtils {
       @Value("${ai.deepseek.input-price-per-million:0}") double inputPricePerMillion,
       @Value("${ai.deepseek.output-price-per-million:0}") double outputPricePerMillion,
       @Value("${agent.budget.max-estimated-cost:0}") double maxEstimatedCost,
+      @Value("${agent.budget.max-estimated-tokens:50000}") long maxTokens,
       AgentTelemetry telemetry,
       ObjectMapper objectMapper,
       @Qualifier("modelCallExecutor") ThreadPoolTaskExecutor modelCallExecutor) {
     if (timeoutSeconds < 1) {
       throw new IllegalArgumentException("模型超时时间必须大于 0");
     }
+    this.maxCost = maxEstimatedCost;
+    this.maxTokens = maxTokens;
+    if (!Double.isFinite(maxCost)
+        || maxCost < 0
+        || maxTokens < 1
+        || !Double.isFinite(inputPricePerMillion)
+        || !Double.isFinite(outputPricePerMillion)) throw new IllegalArgumentException("无效预算或单价");
     if (inputPricePerMillion < 0 || outputPricePerMillion < 0) {
       throw new IllegalArgumentException("模型 Token 单价不能为负数");
     }
@@ -424,7 +434,8 @@ public class DeepSeekUtils {
     for (int attempt = 0; attempt < MAX_MODEL_ATTEMPTS; attempt++) {
       long started = System.nanoTime();
       try {
-        String response = invokeModel(prompt);
+        ChatResponse reply = invokeModel(prompt);
+        String response = reply.aiMessage().text();
         if (response == null || response.isBlank()) {
           throw new RetriableException("模型返回空响应");
         }
@@ -434,7 +445,8 @@ public class DeepSeekUtils {
             response,
             inputPricePerMillion,
             outputPricePerMillion,
-            started);
+            started,
+            reply.tokenUsage());
         return response;
       } catch (RuntimeException e) {
         AgentExecutionBudget.propagateCancellation(e);
@@ -454,12 +466,18 @@ public class DeepSeekUtils {
     throw new IllegalStateException("模型调用达到最大重试次数", lastError);
   }
 
-  private String invokeModel(String prompt) {
+  private int outputLimit(String prompt) {
+    return telemetry.outputLimit(
+        prompt, maxTokens, maxCost, inputPricePerMillion, outputPricePerMillion);
+  }
+
+  private ChatResponse invokeModel(String prompt) {
     ChatRequest request =
         ChatRequest.builder()
+            .maxOutputTokens(outputLimit(SYSTEM_POLICY + "\n" + prompt))
             .messages(List.of(SystemMessage.from(SYSTEM_POLICY), UserMessage.from(prompt)))
             .build();
-    return invokeModel(request).aiMessage().text();
+    return invokeModel(request);
   }
 
   private ChatResponse invokeModel(ChatRequest request) {
@@ -504,9 +522,14 @@ public class DeepSeekUtils {
     var calls = new java.util.HashMap<String, String>();
     int total = 0;
     for (int round = 0; round < maxRounds; round++) {
+      String billablePrompt = messages.toString() + toolSpecifications;
       ChatRequest request =
-          ChatRequest.builder().messages(messages).toolSpecifications(toolSpecifications).build();
-      ChatResponse response = invokeToolModel(stage, request, messages.toString());
+          ChatRequest.builder()
+              .maxOutputTokens(outputLimit(billablePrompt))
+              .messages(messages)
+              .toolSpecifications(toolSpecifications)
+              .build();
+      ChatResponse response = invokeToolModel(stage, request, billablePrompt);
       AiMessage aiMessage = response.aiMessage();
       if (aiMessage.hasToolExecutionRequests()) {
         messages.add(aiMessage);
@@ -519,7 +542,10 @@ public class DeepSeekUtils {
           }
           AgentExecutionBudget.check("工具调用");
           if (++total > 6 || round + 1 >= maxRounds) throw new IllegalStateException("工具调用次数已达上限");
-          String result = calls.computeIfAbsent(toolRequest.arguments(), toolExecutor);
+          String result =
+              calls.computeIfAbsent(
+                  toolRequest.name() + "\n" + toolRequest.arguments(),
+                  ignored -> toolExecutor.apply(toolRequest.arguments()));
           messages.add(ToolExecutionResultMessage.from(toolRequest, result));
         }
       } else {
@@ -547,7 +573,13 @@ public class DeepSeekUtils {
           throw new RetriableException("模型返回空响应");
         }
         telemetry.modelCall(
-            stage, prompt, responseText, inputPricePerMillion, outputPricePerMillion, started);
+            stage,
+            prompt,
+            responseText,
+            inputPricePerMillion,
+            outputPricePerMillion,
+            started,
+            response.tokenUsage());
         return response;
       } catch (AgentExecutionBudget.DeadlineExceededException e) {
         telemetry.incrementCurrent("modelCallFailures", 1);

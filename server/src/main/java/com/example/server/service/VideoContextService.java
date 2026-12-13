@@ -52,6 +52,7 @@ public class VideoContextService {
   private final ThreadPoolTaskExecutor asrExecutor;
   private final ThreadPoolTaskExecutor ocrExecutor;
   private final AgentTelemetry telemetry;
+  private final MediaWorkspaceBudget workspace;
   private final MediaProcessRunner processes;
 
   public VideoContextService(
@@ -61,7 +62,9 @@ public class VideoContextService {
       @Qualifier("asrExecutor") ThreadPoolTaskExecutor asrExecutor,
       @Qualifier("ocrExecutor") ThreadPoolTaskExecutor ocrExecutor,
       AgentTelemetry telemetry,
+      MediaWorkspaceBudget workspace,
       MediaProcessRunner processes) {
+    this.workspace = workspace;
     this.transcriptionService = transcriptionService;
     this.ocrUtils = ocrUtils;
     this.minioUtils = minioUtils;
@@ -82,8 +85,13 @@ public class VideoContextService {
     List<String> uploadedEvidenceFrames = new CopyOnWriteArrayList<>();
     CountDownLatch branchesFinished = new CountDownLatch(2);
     boolean cleanupWorkDir = true;
+    MediaWorkspaceBudget.Lease lease = null;
     try {
       long durationMs = processes.probe(readableVideoPath).durationMs();
+      lease =
+          workspace.acquire(durationMs, Files.getFileStore(workDir.getParent()).getUsableSpace());
+      int frameLimit = lease.frames();
+      telemetry.increment(traceId, "frameBudget", frameLimit);
       Files.createDirectories(workDir);
       Files.createFile(workDir.resolve(".dovideo-context"));
       // 两条分支各跑各的，单路挂掉还能带着另一半信息继续往下走。
@@ -104,7 +112,8 @@ public class VideoContextService {
                       workDir.resolve("frames"),
                       traceId,
                       uploadedEvidenceFrames,
-                      durationMs));
+                      durationMs,
+                      frameLimit));
       try {
         long deadline =
             System.nanoTime()
@@ -136,8 +145,13 @@ public class VideoContextService {
       deleteEvidenceFrames(uploadedEvidenceFrames);
       throw new IllegalStateException("VideoContext 构建失败", e);
     } finally {
+      var reservation = lease;
       if (cleanupWorkDir) {
-        deleteDirectory(workDir);
+        try {
+          deleteDirectory(workDir);
+        } finally {
+          if (reservation != null) reservation.close();
+        }
       } else {
         Thread.startVirtualThread(
             () -> {
@@ -147,6 +161,8 @@ public class VideoContextService {
                 deleteDirectory(workDir);
               } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
+              } finally {
+                if (reservation != null) reservation.close();
               }
             });
       }
@@ -284,12 +300,13 @@ public class VideoContextService {
       Path frameDir,
       String traceId,
       List<String> uploadedEvidenceFrames,
-      long durationMs)
+      long durationMs,
+      int frameLimit)
       throws Exception {
     Files.createDirectories(frameDir);
     List<Long> timestamps = new ArrayList<>();
     // Spread the bounded frame budget across the entire video, including high-cut footage.
-    long minimumIntervalMs = Math.max(1, (durationMs + 4999L) / 5000L);
+    long minimumIntervalMs = Math.max(1, Math.ceilDiv(durationMs, frameLimit));
     String spacing = java.math.BigDecimal.valueOf(minimumIntervalMs, 3).toPlainString();
     String periodic =
         java.math.BigDecimal.valueOf(Math.max(FALLBACK_FRAME_INTERVAL_MS, minimumIntervalMs), 3)
@@ -304,13 +321,13 @@ public class VideoContextService {
                 + spacing
                 + ")+gte(t-prev_selected_t\\,"
                 + periodic
-                + "),showinfo",
+                + "),scale=w=min(1920\\,iw):h=min(1080\\,ih):force_original_aspect_ratio=decrease,showinfo",
             // 用 -fps_mode 而非 -vsync：后者自 ffmpeg 5.0 起弃用、8.0 起移除，
             // 在 ffmpeg 9 上会直接报 "Unrecognized option 'vsync'" 导致抽帧失败。
             "-fps_mode",
             "vfr",
             "-frames:v",
-            "5000",
+            Integer.toString(frameLimit),
             frameDir.resolve("frame_%06d.jpg").toString()),
         timestamps);
 

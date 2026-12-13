@@ -19,6 +19,7 @@ export DB_URL="${DB_URL/localhost/127.0.0.1}"
 export REDIS_HOST=127.0.0.1 MINIO_ENDPOINT=http://127.0.0.1:9000 QDRANT_URL=http://127.0.0.1:6333
 export SILICONFLOW_BASE_URL=http://127.0.0.1:18997/v1 ASR_URL=http://127.0.0.1:18997/transcribe
 trap 'cd "$sandbox"; docker compose down --volumes --remove-orphans' EXIT
+export METRICS_ENABLED=true METRICS_TOKEN="$(openssl rand -hex 24)"
 bash scripts/dev-up.sh
 (
   cd "$root/server"
@@ -30,4 +31,4 @@ export COVERAGE="$root/server/target/jacoco.exec"
 python3 -u "$root/scripts/stack_test.py" "$root"/server/target/server-*.jar
 cd "$root/server"
 ./mvnw -B org.jacoco:jacoco-maven-plugin:0.8.13:report
-python3 ../scripts/check-coverage.py target/site/jacoco/jacoco.xml
+python3 ../scripts/check-coverage.py target/site/jacoco/jacoco.xml --stack

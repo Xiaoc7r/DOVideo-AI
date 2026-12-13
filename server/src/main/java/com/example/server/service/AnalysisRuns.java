@@ -37,6 +37,7 @@ public class AnalysisRuns {
     if (db.queryForList(
             "SELECT id FROM media_files WHERE id=? FOR SHARE", Long.class, msg.getMediaId())
         .isEmpty()) throw new IllegalArgumentException("媒体已删除");
+    msg.setTraceparent(com.example.server.config.TraceScope.current());
     msg.setDeadlineEpochMs(System.currentTimeMillis() + totalTimeoutMs);
     msg.setRunId(java.util.UUID.randomUUID().toString());
     try {
@@ -92,6 +93,7 @@ public class AnalysisRuns {
           "UPDATE analysis_runs SET next_send=NOW(3)+INTERVAL 5 MINUTE WHERE run_id=? AND attempts=0",
           msg.getRunId());
     } catch (RuntimeException e) {
+      OperationCounter.DISPATCH_ERRORS.increment();
       LoggerFactory.getLogger(getClass())
           .warn("analysis_delivery_pending run={}", msg.getRunId(), e);
     }
