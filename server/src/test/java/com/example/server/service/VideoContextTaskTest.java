@@ -21,7 +21,15 @@ class VideoContextTaskTest {
     when(storage.readableSource("video")).thenReturn("input");
     var processes = mock(MediaProcessRunner.class);
     when(processes.probe("input")).thenReturn(new MediaProcessRunner.Metadata(1000, true));
-    return new VideoContextService(null, null, storage, executor, executor, null, processes);
+    return new VideoContextService(
+        null,
+        null,
+        storage,
+        executor,
+        executor,
+        mock(AgentTelemetry.class),
+        new MediaWorkspaceBudget(0, 1),
+        processes);
   }
 
   @Test

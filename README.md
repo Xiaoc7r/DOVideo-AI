@@ -20,7 +20,6 @@
   <a href="#系统流程">系统流程</a> ·
   <a href="#本地运行">本地运行</a> ·
   <a href="./docs/infistar.md">Infistar 接入</a> ·
-  <a href="#合作推荐">合作推荐</a> ·
   <a href="#赞助">赞助</a>
 </p>
 
@@ -167,50 +166,6 @@ sequenceDiagram
 
 ---
 
-## 合作推荐
-
-<p align="center">
-  <a href="https://mozhenzhen.com/go/dovideo-ai">
-    <img src="docs/images/mozhenzhen-dovideo-ai.png" width="100%" alt="DOVideo-AI × 模真真">
-  </a>
-</p>
-
-🐼 **合作推荐：买 AI 别花冤枉钱！怕买贵？怕假模型？怕被坑？花钱前先查【模真真】**
-
-> 本次合作为免费资源互换，以下文案由模真真提供。
-
-- 🏷️ **怕花冤枉钱买贵了？【比价】** 2000+ 模型 · 35 万+ 渠道，官方订阅、按量 API 与套餐换算同台对比，哪家便宜直接排好。
-- 🛡️ **怕买到掺假、降智模型？【验真】** 5000+ 中转站 · 10 万份报告，看真实用户口碑、查模型真假，查清套壳和降智。
-- 🧭 **怕买号被坑？【买号/充值导航】** 1200+ 号商 · 2 万+ 商品（成品号/代充/团队席位），买前看清价格、发货速度与售后质保。
-- 🎁 **想找免费额度？【羊毛】** 每天更新免费额度和羊毛活动，整理公益站合集，免费额度随时领。
-- ⭐ **全部免费 · 模真真自己不卖任何 AI 服务，排名只看数据** 👉 去查一查：[mozhenzhen.com](https://mozhenzhen.com/go/dovideo-ai)
-
----
-
-## 赞助
-
-<p align="center">
-  <a href="https://www.infistar.cc/register?aff=NQ47XGQE&amp;ref_source=link">
-    <img src="docs/images/infistar-dovideo-ai.png" width="100%" alt="DOVideo-AI × Infistar 无限星河AI">
-  </a>
-</p>
-
-**DOVideo-AI × Infistar 无限星河AI｜Claude、GPT、Gemini、Grok、DeepSeek 等全家桶，一个 Key，官方价的零头**
-
-> 以下文案由赞助方 Infistar 提供。通过专属链接注册可能为项目带来推广分成。
-
-- 💥 **低至官方 0.1 折，省 99%**：同样的模型，只花官方价的零头
-- ✅ **官方渠道，100% 官方纯血模型**：不降智、不掺水，每个模型都能验真
-- ⚡ **上千线路安全冗余自动切换**：一条线出问题马上换下一条，不再总是报错
-- 🧩 **200+ 个模型、16 个品牌**：文本、图片、视频一个 Key 全搞定
-- 🏆 **100+ 顶级开源项目都在推荐**，最高 10 万+ star
-- 🎯 **长视频语音识别、关键帧提取与多模态检索推理**，一个 Key 稳定调用主流模型与 Embedding
-- 🎁 **DOVideo-AI用户专属**：通过[专属链接](https://www.infistar.cc/register?aff=NQ47XGQE&ref_source=link)注册直接送 ¥5
-
-项目内可选的 Infistar Profile 用于推理和 Embedding，语音转写使用原有配置。详见 [Infistar 模型接入](docs/infistar.md)。
-
----
-
 ## 本地运行
 
 ### 环境要求
@@ -252,7 +207,7 @@ cp .env.example .env
 ./scripts/dev-up.sh
 ```
 
-脚本会检查本机命令与版本、校验 Compose 配置，并等待 MySQL、Redis、MinIO、Qdrant 和 RocketMQ 启动。中间件与后端默认只监听 `127.0.0.1`，不会直接暴露到局域网；远程部署时再显式修改 `SERVER_ADDRESS` 并配置反向代理。
+首次启动会从固定的 MinIO 源码版本构建本地镜像，需要能访问 GitHub 和 Go 模块源。脚本会检查本机命令与版本、校验 Compose 配置，并等待 MySQL、Redis、MinIO、Qdrant 和 RocketMQ 启动。中间件与后端默认只监听 `127.0.0.1`，不会直接暴露到局域网；远程部署时再显式修改 `SERVER_ADDRESS` 并配置反向代理。
 
 设置 `QDRANT_ENABLED=false` 可以跳过向量服务。手工运行 Compose 时，启用向量服务需设置 `QDRANT_API_KEY` 并指定 `--profile vector`。停止时使用相同的 profile。
 
@@ -329,9 +284,27 @@ DoVideoAI
 
 默认每个后端实例同时处理 2 个分析消息、运行最多 2 个媒体工具进程；FFmpeg 编解码与滤镜、OCR 的线程预算默认为 1。可以在 `.env` 中通过 `ANALYSIS_WORKER_CONCURRENCY`、`MEDIA_MAX_PROCESSES`、`MEDIA_PROCESS_THREADS` 调整。限制作用于单个后端实例，多实例部署需要按总机器容量分配预算。重负载会排队，媒体工具等待超过 30 秒时提示繁忙，不应通过无限提高并发来消除排队。
 
-知识分块与视频预处理分别复用已有检查点，网页资料卡片独立渲染，JSON/文本响应启用压缩。音频、关键帧和分析模式保留原有参数与输出要求。
+知识分块与视频预处理分别复用已有检查点。关键帧按视频时长和临时盘可用空间分配。模型请求按剩余预算限制输出，优先按服务商返回的用量估算成本。详见[分析质量、故障演练与监控](docs/analysis-reliability.md)。
 
 Java 使用 Google Java Format，网页与扩展使用 Prettier，CI 检查格式、分层依赖与功能回归。开发命令及目录职责见 [贡献规范](CONTRIBUTING.md)，实测结果和边界见 [性能与代码治理报告](docs/performance-review-2026-11-22.md)。
+
+---
+
+## 赞助
+
+<p align="center">
+  <a href="https://mozhenzhen.com/go/dovideo-ai">
+    <img src="docs/images/mozhenzhen-dovideo-ai.png" width="48%" alt="DOVideo-AI × 模真真">
+  </a>
+  <a href="https://www.infistar.cc/register?aff=NQ47XGQE&amp;ref_source=link">
+    <img src="docs/images/infistar-dovideo-ai.png" width="48%" alt="DOVideo-AI × Infistar 无限星河AI">
+  </a>
+</p>
+
+- **[模真真](https://mozhenzhen.com/go/dovideo-ai)** · 对比 AI 模型与 API 价格，查看渠道口碑、模型实测和免费额度。
+- **[Infistar 无限星河 AI](https://www.infistar.cc/register?aff=NQ47XGQE&ref_source=link)** · 用一个 API Key 接入多种推理和向量模型。[接入指南](docs/infistar.md)
+
+---
 
 ## Star History
 

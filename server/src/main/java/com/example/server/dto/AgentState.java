@@ -19,13 +19,26 @@ public record AgentState(
     }
   }
 
+  public record ClaimCheck(String claim, Long timestampMs, String verdict, String rationale) {}
+
   public record CriticResult(
       boolean passed,
       List<String> feedback,
       List<String> missingRequirements,
       List<String> unsupportedClaims,
-      List<Long> requiredTimestamps) {
+      List<Long> requiredTimestamps,
+      List<ClaimCheck> claimChecks) {
+    public CriticResult(
+        boolean passed,
+        List<String> feedback,
+        List<String> missingRequirements,
+        List<String> unsupportedClaims,
+        List<Long> requiredTimestamps) {
+      this(passed, feedback, missingRequirements, unsupportedClaims, requiredTimestamps, List.of());
+    }
+
     public CriticResult {
+      claimChecks = claimChecks == null ? List.of() : List.copyOf(claimChecks);
       feedback = feedback == null ? List.of() : List.copyOf(feedback);
       missingRequirements =
           missingRequirements == null ? List.of() : List.copyOf(missingRequirements);

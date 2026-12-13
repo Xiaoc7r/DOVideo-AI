@@ -2,10 +2,11 @@
 import sys
 import xml.etree.ElementTree as ET
 
+stack = "--stack" in sys.argv[2:]
 root = ET.parse(sys.argv[1]).getroot()
 for name, node, floor in [
-    ("server", root, 32),
-    ("service", root.find("package[@name='com/example/server/service']"), 35),
+    ("server", root, 67 if stack else 35),
+    ("service", root.find("package[@name='com/example/server/service']"), 70 if stack else 40),
 ]:
     counter = node.find("counter[@type='LINE']")
     covered = int(counter.get("covered"))

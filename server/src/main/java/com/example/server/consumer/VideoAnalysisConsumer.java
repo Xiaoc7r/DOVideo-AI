@@ -6,6 +6,7 @@ import com.example.server.dto.AnalysisTaskMsg;
 import com.example.server.dto.TaskStage;
 import com.example.server.dto.TaskStatus;
 import com.example.server.service.AgentCheckpointService;
+import com.example.server.service.AgentExecutionBudget;
 import com.example.server.service.AgentLoopService;
 import com.example.server.service.AiService;
 import com.example.server.service.FailedAnalysisTaskService;
@@ -14,6 +15,7 @@ import com.example.server.service.TaskEventService;
 import com.example.server.utils.AnalysisTaskKeys;
 import java.time.Duration;
 import java.util.NoSuchElementException;
+import java.util.concurrent.TimeUnit;
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
 import org.apache.rocketmq.spring.core.RocketMQListener;
@@ -45,6 +47,7 @@ public class VideoAnalysisConsumer
   /** 应用级投递上限，需与注解上的 maxReconsumeTimes 保持一致。 */
   private static final int MAX_DELIVERY_ATTEMPTS = 3;
 
+  private static final long CONTENT_LOCK_MAX_MS = TimeUnit.SECONDS.toMillis(30);
   private static final Duration ACTIVE_TTL = Duration.ofHours(6);
 
   /** cause 链遍历深度上限，防御异常自引用导致的死循环。 */
@@ -98,6 +101,14 @@ public class VideoAnalysisConsumer
 
   @Override
   public void onMessage(AnalysisTaskMsg msg) {
+    try (var scope =
+        new com.example.server.config.TraceScope(
+            msg == null ? null : msg.getTraceparent(), "analysis.consume")) {
+      consume(msg);
+    }
+  }
+
+  private void consume(AnalysisTaskMsg msg) {
     String rejection = rejectionReason(msg);
     if (rejection != null) {
       discardPoisonMessage(msg, rejection);
@@ -121,7 +132,7 @@ public class VideoAnalysisConsumer
             : null;
     boolean acquired = false;
     boolean contentAcquired = false;
-    boolean retrying = false;
+    boolean retainRun = false;
     long attempt = 0;
     try {
       acquired = lock.tryLock();
@@ -141,7 +152,12 @@ public class VideoAnalysisConsumer
       if (!mediaService.exists(mediaId)) return;
       if (attempt > MAX_DELIVERY_ATTEMPTS) throw new IllegalStateException("执行次数已达上限");
       if (contentLock != null) {
-        contentAcquired = contentLock.tryLock(30, java.util.concurrent.TimeUnit.SECONDS);
+        long beforeWait = remainingTaskMillis(msg);
+        contentAcquired =
+            contentLock.tryLock(Math.min(CONTENT_LOCK_MAX_MS, beforeWait), TimeUnit.MILLISECONDS);
+        if (!contentAcquired && beforeWait <= CONTENT_LOCK_MAX_MS)
+          throw new AgentExecutionBudget.DeadlineExceededException("等待共享内容时已耗尽任务预算");
+        remainingTaskMillis(msg);
         if (!contentAcquired) throw new IllegalStateException("等待共享内容超时");
       }
       taskEventService.publishAnalysis(
@@ -191,12 +207,7 @@ public class VideoAnalysisConsumer
         }
       }
       saveStage(mediaId, msg.getUserGoal(), mode, TaskStage.CONSUMING);
-      long left =
-          msg.getDeadlineEpochMs() > 0
-              ? msg.getDeadlineEpochMs() - System.currentTimeMillis()
-              : 4500000;
-      if (left <= 0) throw new AgentLoopService.BudgetExceededException("任务已超过总时限");
-      try (var budget = com.example.server.service.AgentExecutionBudget.open(left)) {
+      try (var budget = AgentExecutionBudget.open(remainingTaskMillis(msg))) {
         aiService.asyncAnalyze(mediaId, msg.getUserGoal(), mode);
       }
 
@@ -218,11 +229,20 @@ public class VideoAnalysisConsumer
       }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      retrying = true;
+      retainRun = true;
       throw new IllegalStateException("等待共享分析结果时被中断，交由消息队列重试", e);
     } catch (AgentLoopService.BudgetExceededException
-        | com.example.server.service.AgentExecutionBudget.DeadlineExceededException e) {
-      saveStage(mediaId, msg.getUserGoal(), mode, TaskStage.BUDGET_EXHAUSTED);
+        | AgentExecutionBudget.DeadlineExceededException e) {
+      retainRun = true;
+      if (!failedTaskService.recordAndFinish(
+          msg,
+          attempt,
+          e,
+          false,
+          () ->
+              checkpointService.saveStage(
+                  mediaId, msg.getUserGoal(), mode, TaskStage.BUDGET_EXHAUSTED))) return;
+      retainRun = msg.getRunId() != null;
       taskEventService.publishAnalysis(
           mediaId,
           msg.getUserGoal(),
@@ -237,8 +257,9 @@ public class VideoAnalysisConsumer
       boolean permanent = isPermanentFailure(e);
       if (!permanent && acquired && attempt > 0 && attempt < MAX_DELIVERY_ATTEMPTS) {
         // 重试期间 active 不能掉，不然前端会以为任务结束，又塞进来一份相同工作。
-        retrying = true;
+        retainRun = true;
         if (msg.getRunId() == null) redisTemplate.expire(activeKey, ACTIVE_TTL);
+        com.example.server.service.OperationCounter.RETRIES.increment();
         saveStage(mediaId, msg.getUserGoal(), mode, TaskStage.RETRYING);
         taskEventService.publishAnalysis(
             mediaId,
@@ -251,15 +272,23 @@ public class VideoAnalysisConsumer
       }
       if (acquired && (permanent || attempt >= MAX_DELIVERY_ATTEMPTS)) {
         try {
-          // 到这里就别无限重放了，原消息留到失败主题，后面排查还有抓手。
+          // The DB ledger is authoritative even if the optional dead-letter copy fails.
+          retainRun = true;
+          if (!failedTaskService.recordAndFinish(
+              msg,
+              attempt,
+              e,
+              false,
+              () ->
+                  checkpointService.saveStage(
+                      mediaId, msg.getUserGoal(), mode, TaskStage.DEAD_LETTERED))) return;
+          retainRun = msg.getRunId() != null;
           try {
-            failedTaskService.record(msg, attempt, e);
-          } catch (RuntimeException recordError) {
-            e.addSuppressed(recordError);
-            log.error("failed_analysis_record_write_failed mediaId={}", mediaId, recordError);
+            rocketMQTemplate.convertAndSend(deadLetterTopic, msg);
+          } catch (RuntimeException unavailable) {
+            com.example.server.service.OperationCounter.DEAD_COPY_ERRORS.increment();
+            log.warn("dead_letter_copy_unavailable mediaId={}", mediaId, unavailable);
           }
-          rocketMQTemplate.convertAndSend(deadLetterTopic, msg);
-          saveStage(mediaId, msg.getUserGoal(), mode, TaskStage.DEAD_LETTERED);
           taskEventService.publishAnalysis(
               mediaId,
               msg.getUserGoal(),
@@ -274,10 +303,10 @@ public class VideoAnalysisConsumer
               e);
           return;
         } catch (RuntimeException deadLetterError) {
-          retrying = true;
+          retainRun = true;
           deadLetterError.addSuppressed(e);
           log.error(
-              "video_analysis_dead_letter_dispatch_failed mediaId={}", mediaId, deadLetterError);
+              "video_analysis_failure_persistence_failed mediaId={}", mediaId, deadLetterError);
           throw deadLetterError;
         }
       }
@@ -286,7 +315,7 @@ public class VideoAnalysisConsumer
     } finally {
       if (acquired) {
         try {
-          if (!retrying && attempt > 0) {
+          if (!retainRun && attempt > 0) {
             if (msg.getRunId() != null) runs.finish(msg.getRunId());
             else redisTemplate.delete(java.util.List.of(activeKey, attemptsKey));
           }
@@ -395,6 +424,13 @@ public class VideoAnalysisConsumer
         + msg.getContentHash()
         + " goalLength="
         + (msg.getUserGoal() == null ? 0 : msg.getUserGoal().length());
+  }
+
+  private static long remainingTaskMillis(AnalysisTaskMsg msg) {
+    if (msg.getDeadlineEpochMs() <= 0) return TimeUnit.MINUTES.toMillis(75);
+    long left = msg.getDeadlineEpochMs() - System.currentTimeMillis();
+    if (left <= 0) throw new AgentExecutionBudget.DeadlineExceededException("任务已超过总时限");
+    return left;
   }
 
   /**

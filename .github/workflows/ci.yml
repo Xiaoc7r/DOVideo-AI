@@ -25,8 +25,7 @@ jobs:
           cache: maven
       - name: Verify Java and business coverage
         run: |
-          ./mvnw --version || { sleep 5; ./mvnw --version; } || { sleep 15; ./mvnw --version; }
-          ./mvnw -B org.jacoco:jacoco-maven-plugin:0.8.13:prepare-agent verify org.jacoco:jacoco-maven-plugin:0.8.13:report
+          bash ../scripts/ci-maven.sh -B org.jacoco:jacoco-maven-plugin:0.8.13:prepare-agent verify org.jacoco:jacoco-maven-plugin:0.8.13:report
           python3 ../scripts/check-coverage.py target/site/jacoco/jacoco.xml
       - uses: actions/upload-artifact@v4
         if: always()
@@ -57,13 +56,41 @@ jobs:
           cache: maven
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: |
-          ./mvnw --version || { sleep 5; ./mvnw --version; } || { sleep 15; ./mvnw --version; }
-          ./mvnw -B test -Dtest=InfrastructureSmokeTest
+          bash ../scripts/ci-maven.sh -B test -Dtest=InfrastructureSmokeTest
         working-directory: server
         env:
           DOVIDEO_IT_PORT: ${{ job.services.mysql.ports[3306] }}
           DOVIDEO_IT_PASSWORD: ci-only
           DOVIDEO_MEDIA_IT: "1"
+
+  full-stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg tesseract-ocr tesseract-ocr-chi-sim
+      - name: Validate alert rules
+        run: |
+          check_prometheus() {
+            docker run --rm --entrypoint /bin/promtool -w /rules -v "$PWD/ops:/rules:ro" prom/prometheus:v3.5.0 "$@"
+          }
+          check_prometheus check rules alerts.yml
+          check_prometheus test rules alert-tests.yml
+      - name: Exercise real services, broker recovery and API
+        run: bash scripts/stack-test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-stack-coverage
+          path: server/target/site/jacoco/
 
   frontend:
     runs-on: ubuntu-latest

@@ -291,6 +291,9 @@ async function resolveUploadSession(file, totalChunks, signal, userId) {
 }
 
 async function fileIdentity(file, signal) {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('浏览器无法计算文件摘要，请通过 HTTPS 或 localhost 打开页面')
+  }
   const hashes = new Uint8Array(Math.ceil(file.size / CHUNK_SIZE) * 32)
   for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
     throwIfAborted(signal)

@@ -156,4 +156,19 @@ public class FailedAnalysisTaskService {
     sanitized = PREFIXED_SECRET.matcher(sanitized).replaceAll("****");
     return truncate(sanitized, 1_000);
   }
+
+  // A failed insert rolls the delete back. Concurrent consumers cannot record the same run twice.
+  @org.springframework.transaction.annotation.Transactional
+  public boolean recordAndFinish(
+      AnalysisTaskMsg message,
+      long attempts,
+      Throwable failure,
+      boolean onlyUnclaimed,
+      Runnable stage) {
+    if (message.getRunId() != null && !runs.removeFailed(message.getRunId(), onlyUnclaimed))
+      return false;
+    record(message, attempts, failure);
+    stage.run();
+    return true;
+  }
 }

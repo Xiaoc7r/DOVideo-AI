@@ -59,6 +59,8 @@ public class DeepSeekUtils {
   private final AgentTelemetry telemetry;
   private final ThreadPoolTaskExecutor modelCallExecutor;
   private final long modelTimeoutMs;
+  private final double maxCost;
+  private final long maxTokens;
   private final double inputPricePerMillion;
   private final double outputPricePerMillion;
 
@@ -70,12 +72,20 @@ public class DeepSeekUtils {
       @Value("${ai.deepseek.input-price-per-million:0}") double inputPricePerMillion,
       @Value("${ai.deepseek.output-price-per-million:0}") double outputPricePerMillion,
       @Value("${agent.budget.max-estimated-cost:0}") double maxEstimatedCost,
+      @Value("${agent.budget.max-estimated-tokens:50000}") long maxTokens,
       AgentTelemetry telemetry,
       ObjectMapper objectMapper,
       @Qualifier("modelCallExecutor") ThreadPoolTaskExecutor modelCallExecutor) {
     if (timeoutSeconds < 1) {
       throw new IllegalArgumentException("模型超时时间必须大于 0");
     }
+    this.maxCost = maxEstimatedCost;
+    this.maxTokens = maxTokens;
+    if (!Double.isFinite(maxCost)
+        || maxCost < 0
+        || maxTokens < 1
+        || !Double.isFinite(inputPricePerMillion)
+        || !Double.isFinite(outputPricePerMillion)) throw new IllegalArgumentException("无效预算或单价");
     if (inputPricePerMillion < 0 || outputPricePerMillion < 0) {
       throw new IllegalArgumentException("模型 Token 单价不能为负数");
     }
@@ -123,6 +133,7 @@ public class DeepSeekUtils {
               + modeSuffix("本次分析模式的额外拆解要求：", modeInstruction);
       return structuredChat("PLANNER", prompt, AgentState.AgentPlan.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("Agent 任务规划失败", e);
     }
   }
@@ -164,6 +175,7 @@ public class DeepSeekUtils {
               + modeSuffix("本次分析模式的额外拆解要求：", modeInstruction);
       return structuredChat("REPLANNER", prompt, AgentState.AgentPlan.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("Agent 任务重规划失败", e);
     }
   }
@@ -195,6 +207,7 @@ public class DeepSeekUtils {
               + modeSuffix("本次分析模式的额外拆解要求：", modeInstruction);
       return structuredChat("PLANNER_REPAIR", prompt, AgentState.AgentPlan.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("Agent 任务计划修复失败", e);
     }
   }
@@ -218,6 +231,7 @@ public class DeepSeekUtils {
               + goal;
       return structuredChat("RETRIEVAL_PLANNER", prompt, VideoRetrievalIntent.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("视频检索目标拆解失败", e);
     }
   }
@@ -249,6 +263,7 @@ public class DeepSeekUtils {
               + goal;
       return structuredChat("MODE_ROUTER", prompt, ModeClassification.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("意图路由分类失败", e);
     }
   }
@@ -268,6 +283,7 @@ public class DeepSeekUtils {
               + objectMapper.writeValueAsString(segments);
       return parseJson(chat("CHUNK_SUMMARY", prompt), VideoChunk.ChunkSummary.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("视频片段摘要失败", e);
     }
   }
@@ -319,6 +335,7 @@ public class DeepSeekUtils {
               + executeSuffix(modeInstruction);
       return structuredChat("EXECUTOR", prompt, AnalysisResult.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("Agent 执行失败", e);
     }
   }
@@ -346,6 +363,9 @@ public class DeepSeekUtils {
                     5. title、conclusions、evidence、suggestions 是否完整。
 
                     只有全部满足时 passed 才能为 true。
+                对每个非逐字结论在 claimChecks 中提供一条独立核验记录。claim 和 timestampMs 直接复制对应结论和引文时间，
+                verdict 仅允许 ENTAILED、CONTRADICTED、INSUFFICIENT。逐项核对主体、客体、时间、数字单位、否定和条件，
+                用 rationale 简述可核对的依据。只有引文足以推出整条结论时才可判定 ENTAILED。证据不足时不得猜测。
                     feedback 只填写能够基于当前 VideoContext 直接重写的修改动作。
                     missingRequirements 填写未覆盖的用户目标或 Planner 任务。
                     unsupportedClaims 填写当前 VideoContext 无法支持、需要重新检索证据的结论。
@@ -356,7 +376,8 @@ public class DeepSeekUtils {
                       "feedback": ["具体修改建议"],
                       "missingRequirements": ["遗漏要求"],
                       "unsupportedClaims": ["无证据结论"],
-                      "requiredTimestamps": [120000]
+                      "requiredTimestamps": [120000],
+              "claimChecks": [{"claim":"逐字复制结论","timestampMs":120000,"verdict":"INSUFFICIENT","rationale":"引文缺少结论中的限定条件"}]
                     }
 
                     Plan:
@@ -375,6 +396,7 @@ public class DeepSeekUtils {
               + modeSuffix("本次审查模式的额外校验要求：", modeInstruction);
       return structuredChat("CRITIC", prompt, AgentState.CriticResult.class);
     } catch (Exception e) {
+      AgentExecutionBudget.propagateCancellation(e);
       throw new IllegalStateException("Critic 校验失败", e);
     }
   }
@@ -424,7 +446,8 @@ public class DeepSeekUtils {
     for (int attempt = 0; attempt < MAX_MODEL_ATTEMPTS; attempt++) {
       long started = System.nanoTime();
       try {
-        String response = invokeModel(prompt);
+        ChatResponse reply = invokeModel(prompt);
+        String response = reply.aiMessage().text();
         if (response == null || response.isBlank()) {
           throw new RetriableException("模型返回空响应");
         }
@@ -434,7 +457,8 @@ public class DeepSeekUtils {
             response,
             inputPricePerMillion,
             outputPricePerMillion,
-            started);
+            started,
+            reply.tokenUsage());
         return response;
       } catch (RuntimeException e) {
         AgentExecutionBudget.propagateCancellation(e);
@@ -454,12 +478,18 @@ public class DeepSeekUtils {
     throw new IllegalStateException("模型调用达到最大重试次数", lastError);
   }
 
-  private String invokeModel(String prompt) {
+  private int outputLimit(String prompt) {
+    return telemetry.outputLimit(
+        prompt, maxTokens, maxCost, inputPricePerMillion, outputPricePerMillion);
+  }
+
+  private ChatResponse invokeModel(String prompt) {
     ChatRequest request =
         ChatRequest.builder()
+            .maxOutputTokens(outputLimit(SYSTEM_POLICY + "\n" + prompt))
             .messages(List.of(SystemMessage.from(SYSTEM_POLICY), UserMessage.from(prompt)))
             .build();
-    return invokeModel(request).aiMessage().text();
+    return invokeModel(request);
   }
 
   private ChatResponse invokeModel(ChatRequest request) {
@@ -504,9 +534,14 @@ public class DeepSeekUtils {
     var calls = new java.util.HashMap<String, String>();
     int total = 0;
     for (int round = 0; round < maxRounds; round++) {
+      String billablePrompt = messages.toString() + toolSpecifications;
       ChatRequest request =
-          ChatRequest.builder().messages(messages).toolSpecifications(toolSpecifications).build();
-      ChatResponse response = invokeToolModel(stage, request, messages.toString());
+          ChatRequest.builder()
+              .maxOutputTokens(outputLimit(billablePrompt))
+              .messages(messages)
+              .toolSpecifications(toolSpecifications)
+              .build();
+      ChatResponse response = invokeToolModel(stage, request, billablePrompt);
       AiMessage aiMessage = response.aiMessage();
       if (aiMessage.hasToolExecutionRequests()) {
         messages.add(aiMessage);
@@ -519,7 +554,10 @@ public class DeepSeekUtils {
           }
           AgentExecutionBudget.check("工具调用");
           if (++total > 6 || round + 1 >= maxRounds) throw new IllegalStateException("工具调用次数已达上限");
-          String result = calls.computeIfAbsent(toolRequest.arguments(), toolExecutor);
+          String result =
+              calls.computeIfAbsent(
+                  toolRequest.name() + "\n" + toolRequest.arguments(),
+                  ignored -> toolExecutor.apply(toolRequest.arguments()));
           messages.add(ToolExecutionResultMessage.from(toolRequest, result));
         }
       } else {
@@ -547,7 +585,13 @@ public class DeepSeekUtils {
           throw new RetriableException("模型返回空响应");
         }
         telemetry.modelCall(
-            stage, prompt, responseText, inputPricePerMillion, outputPricePerMillion, started);
+            stage,
+            prompt,
+            responseText,
+            inputPricePerMillion,
+            outputPricePerMillion,
+            started,
+            response.tokenUsage());
         return response;
       } catch (AgentExecutionBudget.DeadlineExceededException e) {
         telemetry.incrementCurrent("modelCallFailures", 1);

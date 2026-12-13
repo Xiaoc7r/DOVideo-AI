@@ -858,7 +858,6 @@ export function useAnalysisWorkspace({
     handlePlaybackError,
     resetWorkspace,
     discardMediaWorkspace,
-    formatPercent: (value) => `${Math.round((Number(value) || 0) * 100)}%`,
   }
 }
 

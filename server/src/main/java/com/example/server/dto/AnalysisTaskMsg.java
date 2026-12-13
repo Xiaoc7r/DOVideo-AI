@@ -104,4 +104,14 @@ public class AnalysisTaskMsg implements Serializable {
   public static boolean isSupportedAction(String action) {
     return START_ANALYSIS.equals(action) || REVISE_ANALYSIS.equals(action);
   }
+
+  private String traceparent;
+
+  public String getTraceparent() {
+    return traceparent;
+  }
+
+  public void setTraceparent(String value) {
+    traceparent = value;
+  }
 }

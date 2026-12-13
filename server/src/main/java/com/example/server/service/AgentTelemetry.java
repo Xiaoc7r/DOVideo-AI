@@ -90,6 +90,7 @@ public class AgentTelemetry {
     long durationMs = (System.nanoTime() - startedNanos) / 1_000_000;
     trace.stageDurations.merge(stage, durationMs, Long::sum);
     trace.increment(stage + "Calls", 1);
+    if (!success) OperationCounter.STAGE_ERRORS.increment();
     if (!success) trace.increment("failedStages", 1);
     log.info(
         "agent_trace traceId={} taskId={} stage={} durationMs={} status={}",
@@ -129,16 +130,32 @@ public class AgentTelemetry {
       String response,
       double inputPricePerMillion,
       double outputPricePerMillion,
-      long startedNanos) {
+      long startedNanos,
+      dev.langchain4j.model.output.TokenUsage usage) {
+    long estimatedIn = estimateTokens(prompt), estimatedOut = estimateTokens(response);
+    boolean reported =
+        usage != null
+            && usage.inputTokenCount() != null
+            && usage.inputTokenCount() >= 0
+            && usage.outputTokenCount() != null
+            && usage.outputTokenCount() >= 0
+            && ((long) usage.inputTokenCount() + usage.outputTokenCount()) > 0;
+    long inputTokens = reported ? usage.inputTokenCount() : estimatedIn;
+    long outputTokens = reported ? usage.outputTokenCount() : estimatedOut;
+    OperationCounter.MODEL_CALLS.increment();
+    OperationCounter.MODEL_TOKENS.add(inputTokens + outputTokens);
     String traceId = currentTrace.get();
     TraceData trace = traceId == null ? null : find(traceId);
     if (trace == null) return;
+    trace.increment("budgetTokens", inputTokens + outputTokens);
+    if (reported) {
+      trace.increment("inputTokensReported", inputTokens);
+      trace.increment("outputTokensReported", outputTokens);
+    } else trace.increment("usageFallbackCalls", 1);
 
-    long inputTokens = estimateTokens(prompt);
-    long outputTokens = estimateTokens(response);
     trace.increment("modelCalls", 1);
-    trace.increment("inputTokensEstimated", inputTokens);
-    trace.increment("outputTokensEstimated", outputTokens);
+    trace.increment("inputTokensEstimated", estimatedIn);
+    trace.increment("outputTokensEstimated", estimatedOut);
     trace.estimatedCost.add(
         inputTokens * inputPricePerMillion / 1_000_000D
             + outputTokens * outputPricePerMillion / 1_000_000D);
@@ -150,10 +167,7 @@ public class AgentTelemetry {
     TraceData trace = traceId == null ? null : find(traceId);
     return trace == null
         ? new BudgetUsage(0, 0)
-        : new BudgetUsage(
-            trace.counterValue("inputTokensEstimated")
-                + trace.counterValue("outputTokensEstimated"),
-            trace.estimatedCost.sum());
+        : new BudgetUsage(trace.counterValue("budgetTokens"), trace.estimatedCost.sum());
   }
 
   public record BudgetUsage(long estimatedTokens, double estimatedCost) {}
@@ -252,7 +266,7 @@ public class AgentTelemetry {
     return taskId + ":" + goalDigest;
   }
 
-  private long estimateTokens(String text) {
+  private static long estimateTokens(String text) {
     if (text == null || text.isEmpty()) return 0;
     long nonAscii = text.codePoints().filter(codePoint -> codePoint > 127).count();
     long ascii = text.codePoints().count() - nonAscii;
@@ -266,6 +280,7 @@ public class AgentTelemetry {
     private final Long taskId;
     private final String goalDigest;
     private final String taskKey;
+    private final String distributedTraceId = com.example.server.config.TraceScope.traceId();
     private final Instant startedAt = Instant.now();
     private final Map<String, Long> stageDurations = new ConcurrentHashMap<>();
     private final Map<String, LongAdder> counters = new ConcurrentHashMap<>();
@@ -293,6 +308,7 @@ public class AgentTelemetry {
       counters.forEach((key, value) -> counterSnapshot.put(key, value.sum()));
       Map<String, Object> result = new LinkedHashMap<>();
       result.put("traceId", traceId);
+      if (distributedTraceId != null) result.put("distributedTraceId", distributedTraceId);
       result.put("sequence", sequence.incrementAndGet());
       result.put("taskId", taskId);
       result.put("goalDigest", goalDigest);
@@ -303,5 +319,21 @@ public class AgentTelemetry {
       result.put("estimatedCost", estimatedCost.sum());
       return result;
     }
+  }
+
+  public int outputLimit(
+      String prompt, long tokenBudget, double costBudget, double inputPrice, double outputPrice) {
+    BudgetUsage usage = currentUsage();
+    long estimate = estimateTokens(prompt);
+    long available = tokenBudget - usage.estimatedTokens() - estimate;
+    if (costBudget > 0) {
+      double remaining = (costBudget - usage.estimatedCost()) * 1_000_000D - estimate * inputPrice;
+      available = Math.min(available, (long) Math.floor(remaining / outputPrice));
+    }
+    if (available < 1) {
+      OperationCounter.BUDGET_REJECTIONS.increment();
+      throw new AgentLoopService.BudgetExceededException("模型请求预计超出剩余 Token 或成本预算");
+    }
+    return (int) Math.min(8192, available);
   }
 }

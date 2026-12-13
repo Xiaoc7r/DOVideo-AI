@@ -37,6 +37,44 @@ class InfrastructureSmokeTest {
   }
 
   @Test
+  @EnabledIfEnvironmentVariable(named = "DOVIDEO_MEDIA_IT", matches = "1")
+  void realFfmpegPreservesDeadlineAndReleasesProcessSlot() throws Exception {
+    var runner = new MediaProcessRunner(1, 1, "");
+    try (var budget = AgentExecutionBudget.open(400)) {
+      assertThrows(
+          AgentExecutionBudget.DeadlineExceededException.class,
+          () ->
+              runner.ffmpeg(
+                  List.of(
+                      "-v",
+                      "error",
+                      "-re",
+                      "-f",
+                      "lavfi",
+                      "-i",
+                      "color=c=black:s=160x90:r=10:d=6",
+                      "-f",
+                      "null",
+                      "-"),
+                  null,
+                  Duration.ofSeconds(10)));
+    }
+    runner.ffmpeg(
+        List.of(
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=160x90:r=10:d=1",
+            "-f",
+            "null",
+            "-"),
+        null,
+        Duration.ofSeconds(5));
+  }
+
+  @Test
   @EnabledIfEnvironmentVariable(named = "DOVIDEO_IT_PORT", matches = "[0-9]+")
   void freshMigrationsThenIdempotentDeliveryAndLegacyColumns() throws Exception {
     String url =
@@ -96,6 +134,32 @@ class InfrastructureSmokeTest {
     assertEquals(0, runs.begin("test", old));
     runs.finish(old);
     assertTrue(runs.active("test"));
+    assertTrue(runs.expiredUnclaimed().isEmpty());
+    db.update("UPDATE analysis_runs SET message=JSON_SET(message,'$.deadlineEpochMs',1)");
+    var expired = runs.expiredUnclaimed().getFirst();
+    assertEquals(msg.getRunId(), expired.getRunId());
+    runs.dispatch(expired);
+    verifyNoMoreInteractions(mq);
+    var mapper = mock(com.example.server.mapper.FailedAnalysisTaskMapper.class);
+    var failures = new FailedAnalysisTaskService(mapper, runs, null);
+    var fault = new IllegalStateException("failure");
+    doThrow(fault)
+        .doReturn(1)
+        .when(mapper)
+        .insert(any(com.example.server.entity.FailedAnalysisTask.class));
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            tx.executeWithoutResult(
+                s -> failures.recordAndFinish(expired, 0, fault, true, () -> {})));
+    assertTrue(runs.active("test"));
+    assertEquals(1, runs.begin("test", msg.getRunId()));
+    assertFalse(
+        failures.recordAndFinish(expired, 0, fault, true, () -> fail("claimed while expiring")));
+    tx.executeWithoutResult(
+        s -> assertTrue(failures.recordAndFinish(msg, 1, fault, false, () -> {})));
+    assertFalse(runs.active("test"));
+    assertFalse(failures.recordAndFinish(msg, 1, fault, false, () -> fail("duplicate")));
     db.execute(
         "ALTER TABLE media_files DROP INDEX idx_media_content_hash,DROP COLUMN content_hash");
     db.execute("ALTER TABLE failed_analysis_tasks DROP COLUMN mode");
