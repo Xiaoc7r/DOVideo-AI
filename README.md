@@ -106,7 +106,7 @@ Evidence frame_000125.jpg
 
 - **混合检索** — 每 5 分钟生成片段摘要、关键词与 Embedding，通过关键词匹配与 Qdrant 语义召回选出 TopK 原始证据。
 - **优雅降级** — Qdrant 或 Embedding 服务不可用时，退化到本地关键词与已有向量排序，不阻断主分析链路。
-- **断点恢复** — Checkpoint 以 MySQL 为恢复真源、Redis 为热缓存，持久化 `VideoContext`、分块、计划、Critic 状态与最终结果。
+- **断点恢复** — Checkpoint 以 MySQL 为恢复真源，Redis 用于协调任务，持久化 `VideoContext`、分块、计划、Critic 状态与最终结果。
 - **状态可观测** — 前端通过 SSE 接收任务阶段；失败消息写入独立失败主题与失败任务表，可由管理接口重新投递。
 
 ## 系统流程
@@ -213,7 +213,7 @@ cp .env.example .env
 
 ### 3. 启动后端
 
-升级前备份数据库。空库直接执行 Flyway，已纳管的数据库保留 V1 至 V3 校验和。仅首次接管已确认兼容且没有迁移历史的旧库时，临时启用 `FLYWAY_BASELINE_ON_MIGRATE=true`，迁移后恢复默认值。新版新增 V4 至 V6，升级步骤和接口变化见[审查处理记录](docs/review-2026-12-12.md)。
+升级前备份数据库。空库直接执行 Flyway，已纳管的数据库保留 V1 至 V3 校验和。仅首次接管已确认兼容且没有迁移历史的旧库时，临时启用 `FLYWAY_BASELINE_ON_MIGRATE=true`，迁移后恢复默认值。V4 至 V6 的变更见[审查处理记录](docs/review-2026-12-12.md)。升级 V7、V8 前先暂停旧消费者，按[升级、巡检和回滚说明](docs/analysis-reliability.md#升级巡检和回滚)操作。
 
 ```bash
 set -a
