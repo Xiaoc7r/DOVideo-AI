@@ -111,14 +111,14 @@ public class AgentCheckpointService {
     rememberGoalKey(mediaId, key);
   }
 
-  private String chunkField = "chunks:v2";
+  private String chunkField = "chunks:v3";
 
   @org.springframework.beans.factory.annotation.Autowired
   void configureChunkSchema(
       @org.springframework.beans.factory.annotation.Value("${ai.embedding.model}") String model,
       @org.springframework.beans.factory.annotation.Value("${ai.embedding.revision:1}")
           String revision) {
-    chunkField = "chunks:v2:" + AnalysisTaskKeys.goalDigest(model + "|" + revision);
+    chunkField = "chunks:v3:" + AnalysisTaskKeys.goalDigest(model + "|" + revision);
   }
 
   public List<VideoChunk> loadChunks(Long mediaId) {
@@ -131,7 +131,7 @@ public class AgentCheckpointService {
   }
 
   public void saveContext(Long mediaId, VideoContext context) {
-    VideoContext reusableContext = new VideoContext(context.source(), "", context.segments());
+    VideoContext reusableContext = context.forGoal("");
     checkpointRepository.write(
         mediaId,
         mediaCheckpoint("context"),

@@ -27,6 +27,8 @@ public record TaskStatus(State state, String result, String message, String runI
 
   public static TaskStatus completed(AgentState agentState) {
     String markdown = agentState.result().toMarkdown();
+    if (agentState.degraded())
+      markdown = "> **分析范围提示** " + agentState.coverage().warning() + "\n\n" + markdown;
     if (agentState.critique() != null && agentState.critique().passed()) {
       return completed(markdown);
     }

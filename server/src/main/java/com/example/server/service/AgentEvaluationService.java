@@ -62,6 +62,14 @@ public class AgentEvaluationService {
         state == null || state.critique() == null
             ? "PENDING"
             : state.critique().passed() ? "PASSED" : "NEEDS_REVIEW");
+    if (state != null && state.coverage() != null) {
+      metrics.put("coverage", state.coverage());
+      metrics.put(
+          "supersededContext",
+          context != null
+              && !java.util.Objects.equals(
+                  context.coverage().version(), state.coverage().version()));
+    }
     metrics.put("citationMatchRate", evidenceSupportRate(context, result));
     metrics.put("timestampCoverageRate", timestampCoverageRate(context, result));
     metrics.put("evidenceSupportRate", metrics.get("citationMatchRate"));

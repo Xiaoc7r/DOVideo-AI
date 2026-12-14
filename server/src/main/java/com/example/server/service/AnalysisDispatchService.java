@@ -62,6 +62,15 @@ public class AnalysisDispatchService {
 
   public Submission submitTracked(
       MediaFile file, String goal, AgentFeedback revision, AnalysisMode mode) {
+    return schedule(file, goal, revision, mode, false);
+  }
+
+  public Submission refresh(MediaFile file, String goal, AnalysisMode mode) {
+    return schedule(file, goal, null, mode, true);
+  }
+
+  private Submission schedule(
+      MediaFile file, String goal, AgentFeedback revision, AnalysisMode mode, boolean refresh) {
     var resolved = mode == null ? AnalysisMode.GENERAL : mode;
     Long id = file.getId();
     String key =
@@ -70,8 +79,10 @@ public class AnalysisDispatchService {
     var msg =
         new AnalysisTaskMsg(
             id,
-            revision == null ? AnalysisTaskMsg.START_ANALYSIS : AnalysisTaskMsg.REVISE_ANALYSIS,
-            revision == null ? contentHash(id) : "media-" + id,
+            revision == null && !refresh
+                ? AnalysisTaskMsg.START_ANALYSIS
+                : AnalysisTaskMsg.REVISE_ANALYSIS,
+            revision == null && !refresh ? contentHash(id) : "media-" + id,
             goal,
             resolved.name());
     try {
@@ -82,6 +93,9 @@ public class AnalysisDispatchService {
           key,
           msg,
           () -> {
+            if (refresh)
+              checkpoints.stageRevision(
+                  id, goal, resolved, checkpoints.loadPlan(id, goal, resolved));
             if (revision != null) aiService.stageRevision(revision, resolved);
             checkpoints.saveStage(id, goal, resolved, TaskStage.QUEUED);
           },

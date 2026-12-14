@@ -4,7 +4,25 @@ import java.util.List;
 
 /** 受控 AgentLoop 的显式状态：目标、计划、当前产物、Critic 反馈和轮次。 */
 public record AgentState(
-    String goal, AgentPlan plan, AnalysisResult result, CriticResult critique, int round) {
+    String goal,
+    AgentPlan plan,
+    AnalysisResult result,
+    CriticResult critique,
+    int round,
+    VideoContext.Coverage coverage) {
+  public AgentState(
+      String goal, AgentPlan plan, AnalysisResult result, CriticResult critique, int round) {
+    this(goal, plan, result, critique, round, null);
+  }
+
+  public AgentState using(VideoContext context) {
+    return new AgentState(goal, plan, result, critique, round, context.coverage());
+  }
+
+  public boolean degraded() {
+    return coverage != null && coverage.degraded();
+  }
+
   public AgentState {
     if (goal == null || goal.isBlank())
       throw new IllegalArgumentException("agent goal is required");

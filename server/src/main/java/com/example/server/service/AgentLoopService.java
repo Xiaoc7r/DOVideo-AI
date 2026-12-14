@@ -98,6 +98,11 @@ public class AgentLoopService {
         mediaId == null
             ? null
             : checkpointService.loadCriticState(mediaId, context.userGoal(), modeOf(profile));
+    if (savedState != null
+        && (savedState.coverage() == null
+            ? context.coverage().degraded()
+            : !java.util.Objects.equals(
+                savedState.coverage().version(), context.coverage().version()))) savedState = null;
     boolean terminalCheckpoint =
         savedState != null
             && savedState.result() != null
@@ -114,6 +119,7 @@ public class AgentLoopService {
               savedState.result(),
               reviewed,
               savedState.round());
+      savedState = savedState.using(context);
       checkpointService.saveResult(mediaId, savedState, modeOf(profile));
       telemetry.incrementCurrent("terminalCheckpointHits", 1);
       return savedState;
@@ -180,6 +186,7 @@ public class AgentLoopService {
         plan = revisePlanForRetry(mediaId, relevantContext, plan, state.critique(), profile);
       }
     }
+    state = state.using(context);
     validateResult(state.result(), profile);
     if (mediaId != null) checkpointService.saveResult(mediaId, state, modeOf(profile));
     return state;
@@ -225,7 +232,7 @@ public class AgentLoopService {
         TaskStage.EXECUTOR_STARTED);
     AnalysisResult result =
         deepSeekUtils.execute(context, plan, previousCritique, executeInstruction(profile));
-    AgentState draft = new AgentState(context.userGoal(), plan, result, null, round);
+    AgentState draft = new AgentState(context.userGoal(), plan, result, null, round).using(context);
     if (mediaId != null) {
       checkpointService.saveExecutionState(mediaId, draft, modeOf(profile));
       publishStage(
@@ -262,7 +269,8 @@ public class AgentLoopService {
     telemetry.incrementCurrent("criticRounds", 1);
     if (critique.passed()) telemetry.incrementCurrent("criticPassed", 1);
 
-    AgentState state = new AgentState(context.userGoal(), plan, result, critique, round);
+    AgentState state =
+        new AgentState(context.userGoal(), plan, result, critique, round).using(context);
     if (mediaId != null) {
       checkpointService.saveCriticState(mediaId, state, modeOf(profile));
       String message;

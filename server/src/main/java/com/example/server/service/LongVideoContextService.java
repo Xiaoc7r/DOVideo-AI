@@ -49,6 +49,7 @@ public class LongVideoContextService {
       return withinBudget(context, context.segments());
     }
 
+    if (context.coverage().degraded()) mediaId = null;
     List<VideoChunk> chunks = resolveChunks(mediaId, context.segments());
     List<VideoContext.VideoSegment> selectedSegments =
         retrievalService.retrieve(mediaId, context.userGoal(), chunks);
@@ -57,6 +58,7 @@ public class LongVideoContextService {
 
   public List<VideoEvidenceHit> searchEvidence(Long mediaId, VideoContext context) {
     if (context.segments().isEmpty()) return List.of();
+    if (context.coverage().degraded()) mediaId = null;
     List<VideoChunk> chunks = resolveChunks(mediaId, context.segments());
     return retrievalService.search(mediaId, context.userGoal(), chunks);
   }
@@ -78,9 +80,7 @@ public class LongVideoContextService {
         .forEach(segment -> segments.put(segmentKey(segment), segment));
 
     String critiqueQuery = critiqueQuery(fullContext.userGoal(), critique);
-    VideoContext retryContext =
-        selectRelevant(
-            mediaId, new VideoContext(fullContext.source(), critiqueQuery, fullContext.segments()));
+    VideoContext retryContext = selectRelevant(mediaId, fullContext.forGoal(critiqueQuery));
     retryContext.segments().forEach(segment -> segments.putIfAbsent(segmentKey(segment), segment));
     selectedContext
         .segments()
@@ -137,7 +137,7 @@ public class LongVideoContextService {
     telemetry.incrementCurrent("contextSegmentsDropped", candidates.size() - selected.size());
     telemetry.valueCurrent("contextChars", usedChars);
     selected.sort(Comparator.comparingLong(VideoContext.VideoSegment::startMs));
-    return new VideoContext(context.source(), context.userGoal(), selected);
+    return new VideoContext(context.source(), context.userGoal(), selected, context.coverage());
   }
 
   private boolean nearSegment(long timestamp, VideoContext.VideoSegment segment) {

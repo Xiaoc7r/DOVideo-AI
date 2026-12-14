@@ -209,7 +209,10 @@ public class AgentCheckpointRepository {
 
   // Mutable goal snapshots require read-after-commit consistency. Immutable media stays cached.
   private boolean mutableGoal(String key) {
-    return key.startsWith("goal:") || key.startsWith("revision:") || key.startsWith("previous:");
+    return key.equals("media:context")
+        || key.startsWith("goal:")
+        || key.startsWith("revision:")
+        || key.startsWith("previous:");
   }
 
   private void requireWriter(Long mediaId) {
