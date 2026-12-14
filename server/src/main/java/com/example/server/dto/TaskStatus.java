@@ -1,6 +1,13 @@
 package com.example.server.dto;
 
-public record TaskStatus(State state, String result, String message) {
+public record TaskStatus(State state, String result, String message, String runId) {
+  public TaskStatus(State state, String result, String message) {
+    this(state, result, message, null);
+  }
+
+  public TaskStatus withRun(String id) {
+    return new TaskStatus(state, result, message, id);
+  }
 
   public enum State {
     NOT_STARTED,

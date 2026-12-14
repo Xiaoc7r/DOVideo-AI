@@ -22,12 +22,33 @@ public class AnalysisStatusService {
     return current(mediaId, goal, AnalysisMode.GENERAL);
   }
 
+  @org.springframework.transaction.annotation.Transactional(readOnly = true)
   public TaskStatus current(Long mediaId, String goal, AnalysisMode mode) {
+    var latest = dispatchService.latest(mediaId, goal, mode);
+    return read(mediaId, goal, mode, latest).withRun(latest == null ? null : latest.id());
+  }
+
+  private TaskStatus read(
+      Long mediaId, String goal, AnalysisMode mode, AnalysisRuns.Latest latest) {
+    if (latest != null && "FAILED".equals(latest.state())) {
+      var stage = checkpointService.loadStage(mediaId, goal, mode);
+      String message =
+          stage == TaskStage.BUDGET_EXHAUSTED
+              ? "Agent 已达到本次任务预算"
+              : stage == TaskStage.DISPATCH_FAILED ? "任务投递失败或执行超时" : "分析任务失败，请稍后重试";
+      return latest.revision()
+          ? checkpointService.revisionFailure(mediaId, goal, mode, message)
+          : TaskStatus.of(TaskStatus.State.FAILED, message);
+    }
+
     // The last successful result is retained until the worker applies a revision.
     // It must not terminate the new revision's SSE stream while that revision is queued.
     boolean active;
     try {
-      active = dispatchService.isActive(mediaId, goal, mode);
+      active =
+          latest != null
+              ? "ACTIVE".equals(latest.state())
+              : dispatchService.isActive(mediaId, goal, mode);
     } catch (RuntimeException stateError) {
       // Keep completed results readable during cache outages without completing a pending revision.
       if (!checkpointService.isRevisionPending(mediaId, goal, mode)) {
@@ -93,6 +114,7 @@ public class AnalysisStatusService {
             TaskStatus.State.FAILED, TaskStatus.completed(previous).result(), message + "，已保留上次报告");
   }
 
+  @org.springframework.transaction.annotation.Transactional(readOnly = true)
   public com.example.server.dto.TaskEvent snapshot(Long id, String goal, AnalysisMode mode) {
     TaskStage before = stage(id, goal, mode);
     TaskStatus status = current(id, goal, mode);

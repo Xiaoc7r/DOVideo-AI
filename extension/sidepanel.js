@@ -291,7 +291,7 @@ function sleep(delay, signal) {
   })
 }
 
-function startStream(mediaId, goal, mode) {
+function startStream(mediaId, goal, mode, runId) {
   stopStream()
   const controller = new AbortController()
   streamController = controller
@@ -300,6 +300,7 @@ function startStream(mediaId, goal, mode) {
     previousStage
   const params = new URLSearchParams({ id: String(mediaId), goal, mode })
 
+  if (runId) params.set('runId', runId)
   const run = async () => {
     while (isActive() && attempt < MAX_RECONNECT) {
       try {
@@ -331,11 +332,17 @@ function startStream(mediaId, goal, mode) {
           response.body,
           (event) => {
             if (!isActive()) return
+            if (!runId && event.runId) {
+              runId = event.runId
+              params.set('runId', runId)
+            }
             if (previousStage && event.stage && previousStage !== event.stage) attempt = 0
             if (event.stage) previousStage = event.stage
             handleTaskEvent(event)
           },
           controller.signal,
+          45000,
+          runId,
         )
         if (terminal) return
       } catch (error) {
@@ -352,7 +359,7 @@ function startStream(mediaId, goal, mode) {
       $('reconnect').hidden = false
       $('reconnect').onclick = () => {
         $('reconnect').hidden = true
-        startStream(mediaId, goal, mode)
+        startStream(mediaId, goal, mode, runId)
       }
       els.backBtn.hidden = false
     }
@@ -456,8 +463,9 @@ async function submitAnalysis() {
     if (response.ok || response.status === 409) {
       // 202 受理 / 200 已有结果 / 409 同任务进行中，都通过 SSE 拿阶段与终态。
       els.statusMessage.textContent = '任务已提交，正在等待 Agent 流水线…'
-      await store.set({ [TASK_KEY]: { mediaId, url, goal, mode } })
-      if (version === operationVersion) startStream(mediaId, goal, mode)
+      const runId = response.headers?.get?.('X-Analysis-Run')
+      await store.set({ [TASK_KEY]: { mediaId, url, goal, mode, runId } })
+      if (version === operationVersion) startStream(mediaId, goal, mode, runId)
     } else {
       if (response.status === 404) {
         importedMedia = null
@@ -559,7 +567,7 @@ async function init() {
       showView('running')
       setBusy(true)
       resetRunningView()
-      startStream(task.mediaId, task.goal, task.mode)
+      startStream(task.mediaId, task.goal, task.mode, task.runId)
       return
     }
     await enterReadyView({ silentPrefill: true })

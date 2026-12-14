@@ -205,3 +205,22 @@ test('stale terminal delivery cannot close a newer run', async () => {
   )
   assert.deepEqual(received, [7, 8])
 })
+
+test('task identity takes precedence over sequence and terminal flags', async () => {
+  for (const late of ['old', null]) {
+    const events = [
+      { state: 'QUEUED', runId: 'new', sequence: 10 },
+      { state: 'FAILED', runId: late, sequence: 99 },
+      { state: 'COMPLETED', runId: 'new', sequence: 12 },
+    ]
+    const input = new Response(
+      events.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''),
+    ).body
+    const seen = []
+    assert.equal(
+      await consumeTaskStream(input, (e) => seen.push(e.state), new AbortController().signal),
+      true,
+    )
+    assert.deepEqual(seen, ['QUEUED', 'COMPLETED'])
+  }
+})

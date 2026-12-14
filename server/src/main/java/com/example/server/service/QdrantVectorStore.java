@@ -39,11 +39,13 @@ public class QdrantVectorStore {
           .readTimeout(10, TimeUnit.SECONDS)
           .build();
 
-  public QdrantVectorStore(ArtifactWrites writes,
+  public QdrantVectorStore(
+      ArtifactWrites writes,
       @Value("${vector.qdrant.enabled:true}") boolean enabled,
       @Value("${vector.qdrant.url:http://localhost:6333}") String baseUrl,
       @Value("${vector.qdrant.api-key:}") String apiKey,
-      @Value("${vector.qdrant.collection:video_chunks}") String collection) {this.writes=writes;
+      @Value("${vector.qdrant.collection:video_chunks}") String collection) {
+    this.writes = writes;
     if (!collection.matches("[A-Za-z0-9_-]{1,128}")) {
       throw new IllegalArgumentException("Qdrant collection name is invalid");
     }

@@ -31,7 +31,9 @@ public record QueuedAnalysisExpiry(
               msg.getMediaId(),
               msg.getUserGoal(),
               mode,
-              TaskStatus.of(TaskStatus.State.FAILED, reason),
+              msg.isRevision()
+                  ? checkpoints.revisionFailure(msg.getMediaId(), msg.getUserGoal(), mode, reason)
+                  : TaskStatus.of(TaskStatus.State.FAILED, reason),
               TaskStage.DISPATCH_FAILED);
         }
       } catch (RuntimeException error) {

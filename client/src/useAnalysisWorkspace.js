@@ -198,7 +198,7 @@ export function useAnalysisWorkspace({
     if (includeEvaluation && evaluation) sidebar.value.evaluation = evaluation
   }
 
-  const startTaskStream = (id, type, goal = '', analysisMode = 'GENERAL') => {
+  const startTaskStream = (id, type, goal = '', analysisMode = 'GENERAL', runId) => {
     const isCurrentSession = captureAuthSession()
     const resolvedMode = analysisMode || 'GENERAL'
     const scope = type === 'ai' ? analysisScope(goal, resolvedMode) : ''
@@ -241,6 +241,7 @@ export function useAnalysisWorkspace({
     if (type === 'ai') {
       params.set('goal', goal)
       params.set('mode', resolvedMode)
+      if (runId) params.set('runId', runId)
     }
     const path =
       type === 'ai'
@@ -385,7 +386,7 @@ export function useAnalysisWorkspace({
       const message = await response.text()
       if (!isCurrentSession()) return
       if (response.status === 409) {
-        startTaskStream(id, 'ai', goal, resolvedMode)
+        startTaskStream(id, 'ai', goal, resolvedMode, response.headers?.get?.('X-Analysis-Run'))
         refreshAgentMeta(id, goal, false, resolvedMode)
         return
       }
@@ -399,7 +400,7 @@ export function useAnalysisWorkspace({
         }
         return
       }
-      startTaskStream(id, 'ai', goal, resolvedMode)
+      startTaskStream(id, 'ai', goal, resolvedMode, response.headers?.get?.('X-Analysis-Run'))
       refreshAgentMeta(id, goal, false, resolvedMode)
     } catch (error) {
       if (isCurrent() && isCurrentWorkspace(id, 'ai', goal, resolvedMode)) {
@@ -460,7 +461,7 @@ export function useAnalysisWorkspace({
         sidebar.value.mode = 'result'
         sidebar.value.loading = true
         sidebar.value.statusMessage = status.message || '正在恢复上一次未完成的分析任务'
-        startTaskStream(item.id, 'ai', goal, analysisMode)
+        startTaskStream(item.id, 'ai', goal, analysisMode, status.runId)
         await refreshAgentMeta(item.id, goal, false, analysisMode)
       } else if (status.state === 'FAILED') {
         if (status.result) {
@@ -659,7 +660,7 @@ export function useAnalysisWorkspace({
         sidebar.value.streamOffline = false
         sidebar.value.streamRetry = 0
       }
-      startTaskStream(mediaId, 'ai', goal, analysisMode)
+      startTaskStream(mediaId, 'ai', goal, analysisMode, response.headers?.get?.('X-Analysis-Run'))
     } catch (error) {
       if (isCurrent() && isCurrentWorkspace(mediaId, 'ai', goal, analysisMode)) {
         showMessage(error.message || '重新提交失败', true)

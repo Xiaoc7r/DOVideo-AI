@@ -30,10 +30,12 @@ public class MinioUtils {
   private final String bucketName;
   private final String endpoint;
 
-  public MinioUtils(com.example.server.service.ArtifactWrites writes,
+  public MinioUtils(
+      com.example.server.service.ArtifactWrites writes,
       MinioClient minioClient,
       @Value("${minio.bucketName}") String bucketName,
-      @Value("${minio.endpoint}") String endpoint) {this.writes=writes;
+      @Value("${minio.endpoint}") String endpoint) {
+    this.writes = writes;
     this.minioClient = minioClient;
     this.bucketName = bucketName;
     this.endpoint = endpoint.replaceAll("/+$", "");

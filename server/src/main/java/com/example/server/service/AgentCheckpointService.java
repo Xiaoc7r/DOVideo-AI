@@ -4,6 +4,7 @@ import com.example.server.dto.AgentFeedback;
 import com.example.server.dto.AgentState;
 import com.example.server.dto.AnalysisMode;
 import com.example.server.dto.TaskStage;
+import com.example.server.dto.TaskStatus;
 import com.example.server.dto.VideoChunk;
 import com.example.server.dto.VideoContext;
 import com.example.server.repository.AgentCheckpointRepository;
@@ -441,5 +442,16 @@ public class AgentCheckpointService {
         revisionKey(mediaId, goal, mode) + ":previous",
         "previous",
         AgentState.class);
+  }
+
+  public TaskStatus revisionFailure(Long media, String goal, AnalysisMode mode, String message) {
+    var prior =
+        isRevisionPending(media, goal, mode)
+            ? loadResult(media, goal, mode)
+            : previous(media, goal, mode);
+    return prior == null || prior.result() == null
+        ? TaskStatus.of(TaskStatus.State.FAILED, message)
+        : new TaskStatus(
+            TaskStatus.State.FAILED, TaskStatus.completed(prior).result(), message + "，以下为上次成功的报告");
   }
 }

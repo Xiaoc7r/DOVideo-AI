@@ -109,7 +109,7 @@ public class AnalysisController {
       return ResponseEntity.ok(Result.ok());
     }
     return submissionResponse(
-        dispatchService.submit(mediaFile, normalizedGoal, null, analysisMode));
+        dispatchService.submitTracked(mediaFile, normalizedGoal, null, analysisMode));
   }
 
   public record Question(Long id, String question, String goal, String mode) {}
@@ -189,7 +189,7 @@ public class AnalysisController {
     AnalysisMode analysisMode =
         AnalysisMode.fromRequest(mode == null || mode.isBlank() ? feedback.mode() : mode);
     return submissionResponse(
-        dispatchService.submit(mediaFile, revisedGoal, feedback, analysisMode));
+        dispatchService.submitTracked(mediaFile, revisedGoal, feedback, analysisMode));
   }
 
   @GetMapping("/agent-feedback")
@@ -225,6 +225,7 @@ public class AnalysisController {
   @GetMapping(value = "/analysis-events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
   public SseEmitter analysisEvents(
       @RequestParam Long id,
+      @RequestParam(required = false) String runId,
       @RequestParam String goal,
       @RequestParam(required = false) String mode,
       @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
@@ -236,7 +237,12 @@ public class AnalysisController {
         TaskEventService.ANALYSIS,
         normalizedGoal,
         analysisMode,
-        () -> statusService.snapshot(id, normalizedGoal, analysisMode));
+        () -> {
+          var event = statusService.snapshot(id, normalizedGoal, analysisMode);
+          if (runId != null && !runId.equals(event.runId()))
+            throw new BusinessException(ErrorCode.CONFLICT, "本轮分析已结束，当前已有新的分析任务");
+          return event;
+        });
   }
 
   @GetMapping("/agent-evaluation")
@@ -295,9 +301,10 @@ public class AnalysisController {
 
   /** 异步任务受理返回 202 Accepted：明确告诉客户端“已接单、结果稍后轮询/订阅”， 与同步完成的 200 区分开，便于前端区分“已完成”“已受理”“需重试”三种状态。 */
   private ResponseEntity<Result<Void>> submissionResponse(
-      AnalysisDispatchService.SubmissionResult result) {
-    return switch (result) {
-      case ACCEPTED -> ResponseEntity.accepted().body(Result.ok());
+      AnalysisDispatchService.Submission submission) {
+    return switch (submission.result()) {
+      case ACCEPTED ->
+          ResponseEntity.accepted().header("X-Analysis-Run", submission.runId()).body(Result.ok());
       case RATE_LIMITED -> throw new BusinessException(ErrorCode.RATE_LIMITED, "系统繁忙，请稍后再试");
       case DUPLICATE -> throw new BusinessException(ErrorCode.CONFLICT, "相同视频和分析目标正在处理中");
       case FAILED -> throw new BusinessException(ErrorCode.INTERNAL_ERROR, "任务提交失败");

@@ -49,6 +49,7 @@ export function createTaskStreams({ onActiveChange = () => {} } = {}) {
     publish()
     let reconnectAttempt = 0
     let previousStage
+    let runId = new URLSearchParams(path.split('?')[1]).get('runId')
     const isActive = () =>
       !controller.signal.aborted &&
       streams.get(key)?.controller === controller &&
@@ -97,12 +98,18 @@ export function createTaskStreams({ onActiveChange = () => {} } = {}) {
             response.body,
             async (event) => {
               if (!isActive()) return
+              if (!runId && event.runId) {
+                runId = event.runId
+                path += (path.includes('?') ? '&' : '?') + 'runId=' + encodeURIComponent(runId)
+              }
               if (event.stage && previousStage && event.stage !== previousStage)
                 reconnectAttempt = 0
               if (event.stage) previousStage = event.stage
               await onEvent(event, controller.signal)
             },
             controller.signal,
+            45000,
+            runId,
           )
           if (terminal) {
             release()

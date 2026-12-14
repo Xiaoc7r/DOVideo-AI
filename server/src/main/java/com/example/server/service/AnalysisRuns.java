@@ -229,7 +229,9 @@ public class AnalysisRuns {
                   + gate
                   + " FOR UPDATE",
               Integer.class,
-              expiry?new Object[]{id,msg.getMediaId(),attempt,System.currentTimeMillis()}:new Object[]{id,msg.getMediaId(),attempt})
+              expiry
+                  ? new Object[] {id, msg.getMediaId(), attempt, System.currentTimeMillis()}
+                  : new Object[] {id, msg.getMediaId(), attempt})
           .isEmpty()) return false;
     }
     write.run();

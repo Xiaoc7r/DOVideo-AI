@@ -35,7 +35,9 @@ public class AgentTelemetry {
   private final StringRedisTemplate redisTemplate;
   private final ObjectMapper objectMapper;
 
-  public AgentTelemetry(StringRedisTemplate redisTemplate, ObjectMapper objectMapper,AnalysisRuns runs) { this.runs=runs;
+  public AgentTelemetry(
+      StringRedisTemplate redisTemplate, ObjectMapper objectMapper, AnalysisRuns runs) {
+    this.runs = runs;
     this.redisTemplate = redisTemplate;
     this.objectMapper = objectMapper;
   }

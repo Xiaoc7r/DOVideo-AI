@@ -258,6 +258,46 @@ final class AnalysisLifecycleScenarios {
     verify(vectors, atLeast(2)).deleteMedia(5L);
     assertEquals(0, count("artifact_writes", 5L));
     assertDeleted(5L);
+    for (long id : List.of(1L, 2L)) {
+      var message = start(id, id == 2, runs, cp);
+      assertEquals(TaskStatus.State.QUEUED, status.current(id, goal).state());
+      expire(id, expiry);
+      var snapshot = status.snapshot(id, goal, mode);
+      assertEquals(message.getRunId(), snapshot.runId());
+      assertEquals(TaskStatus.State.FAILED, snapshot.state());
+      assertEquals(TaskStage.DISPATCH_FAILED, snapshot.stage());
+      if (id == 2) {
+        assertTrue(snapshot.result().contains("OLD"));
+        assertTrue(snapshot.message().contains("上次"));
+      }
+    }
+    var prev = start(8L, false, runs, cp);
+    var next = new AnalysisTaskMsg(8L, AnalysisTaskMsg.START_ANALYSIS, "media-8", goal);
+    var sender = new TaskEventService(redis, json);
+    org.springframework.test.util.ReflectionTestUtils.setField(sender, "runs", runs);
+    var sent = new java.util.concurrent.atomic.AtomicReference<String>();
+    doAnswer(
+            i -> {
+              sent.set(i.getArgument(1));
+              return 1L;
+            })
+        .when(redis)
+        .convertAndSend(eq(TaskEventService.REDIS_CHANNEL), anyString());
+    // Pause between committing the first failure and publishing its event.
+    doAnswer(
+            i -> {
+              runs.create(
+                  key(8L), next, () -> cp.saveStage(8L, goal, mode, TaskStage.QUEUED), null);
+              sender.publishAnalysis(8L, goal, mode, i.getArgument(3), i.getArgument(4));
+              return null;
+            })
+        .when(events)
+        .publishAnalysis(eq(8L), eq(goal), eq(mode), any(), eq(TaskStage.DISPATCH_FAILED));
+    expire(8L, new QueuedAnalysisExpiry(runs, failures, cp, events));
+    var event = json.readTree(sent.get()).path("event");
+    assertEquals(TaskStatus.State.QUEUED, status.current(8L, goal).state());
+    assertEquals(prev.getRunId(), event.path("runId").asText());
+    assertNotEquals(next.getRunId(), event.path("runId").asText());
     runs.stop();
   }
 }

@@ -32,6 +32,7 @@ public class WebConfig implements WebMvcConfigurer {
         .allowedOrigins(allowedOrigins)
         .allowedMethods("GET", "POST", "DELETE", "OPTIONS")
         .allowedHeaders("*")
+        .exposedHeaders("X-Analysis-Run")
         .allowCredentials(true)
         .maxAge(3600);
   }
