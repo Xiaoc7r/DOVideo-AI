@@ -305,7 +305,8 @@ public class DeepSeekUtils {
                     你是 Video Agent 的 Executor。按照计划分析 VideoContext 并生成结构化产物。
                     逐项执行 Plan 中的任务，最终产物必须覆盖全部任务。
                     conclusions 中的每条结论都必须至少绑定一条真实证据。
-                    evidence.claim 必须原样复制它所支持的 conclusion，timestampMs 必须落在原始片段内，source 只能是 ASR、OCR 或 ASR+OCR。
+                    所有章节条目（创作文案 titles、intro、script 除外）也要逐条绑定 evidence。用完整原句，保留限定、否定、标点、数字和单位，不得截取子串。
+            evidence.claim 必须原样复制它所支持的 conclusion 或章节条目，timestampMs 必须落在原始片段内，source 只能是 ASR、OCR 或 ASR+OCR。
                     ASR+OCR 必须引用两种来源，使用「语音原文 / 单帧文字」格式。不得使用视频上下文之外的事实。
                     如果存在 Critic 反馈，只修正被指出的问题，并保留已经核验通过的结论和证据。
 
@@ -363,7 +364,7 @@ public class DeepSeekUtils {
                     5. title、conclusions、evidence、suggestions 是否完整。
 
                     只有全部满足时 passed 才能为 true。
-                对每个非逐字结论在 claimChecks 中提供一条独立核验记录。claim 和 timestampMs 直接复制对应结论和引文时间，
+                对每个非逐字结论和事实性章节条目在 claimChecks 中提供一条独立核验记录。claim 和 timestampMs 直接复制对应结论和引文时间，
                 verdict 仅允许 ENTAILED、CONTRADICTED、INSUFFICIENT。逐项核对主体、客体、时间、数字单位、否定和条件，
                 用 rationale 简述可核对的依据。只有引文足以推出整条结论时才可判定 ENTAILED。证据不足时不得猜测。
                     feedback 只填写能够基于当前 VideoContext 直接重写的修改动作。

@@ -389,7 +389,7 @@ public class AgentLoopService {
             .toList();
     var reviewed = critique;
     List<String> unsupportedClaims =
-        result.conclusions().stream()
+        result.facts().stream()
             .filter(
                 claim -> {
                   var verdict =

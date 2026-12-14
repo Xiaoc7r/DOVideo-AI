@@ -68,9 +68,16 @@ public class AgentEvaluationService {
     var counts =
         new java.util.EnumMap<EvidenceVerificationService.Verdict, Integer>(
             EvidenceVerificationService.Verdict.class);
-    int total = result == null ? 0 : result.conclusions().size();
+    int total = result == null ? 0 : result.facts().size();
+    metrics.put("factualItemCount", total);
     if (result != null)
-      for (String claim : result.conclusions()) {
+      metrics.put(
+          "citationSpans",
+          result.evidence().stream()
+              .map(e -> evidenceVerificationService.locate(context, e))
+              .toList());
+    if (result != null)
+      for (String claim : result.facts()) {
         var verdict = evidenceVerificationService.assess(context, claim, result, state.critique());
         counts.merge(verdict, 1, Integer::sum);
       }

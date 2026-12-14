@@ -59,33 +59,64 @@ public class EvidenceVerificationService {
         || !c.equals(normalize(evidence.claim()))
         || !supported(context, evidence)) return Verdict.MISSING;
     var quote = normalize(evidence.content());
-    if (c.equals(quote))
-      return clipped(context, evidence, c) ? Verdict.CONTRADICTED : Verdict.DIRECT;
+    var bounds = boundary(context, evidence);
+    if (bounds == Boundary.NEGATED) return Verdict.CONTRADICTED;
+    if (c.equals(quote)) return bounds == Boundary.COMPLETE ? Verdict.DIRECT : Verdict.UNVERIFIED;
     if (contradicts(c, quote)) return Verdict.CONTRADICTED;
-    // A linked quotation is not proof of a paraphrase.
     return Verdict.UNVERIFIED;
   }
 
-  // A literal substring can still omit the negation immediately before it.
-  private boolean clipped(VideoContext context, AnalysisResult.Evidence e, String claim) {
-    return context.segments().stream()
-        .filter(s -> containsTimestamp(s, e.timestampMs()))
-        .flatMap(
-            s ->
-                switch (e.source().toUpperCase(Locale.ROOT)) {
-                  case "ASR" -> java.util.stream.Stream.of(s.transcript());
-                  case "OCR" -> s.ocrTexts().stream();
-                  default ->
-                      java.util.stream.Stream.concat(
-                          java.util.stream.Stream.of(s.transcript()), s.ocrTexts().stream());
-                })
-        .map(this::normalize)
-        .anyMatch(
-            t ->
-                t.contains("不" + claim)
-                    || t.contains("未" + claim)
-                    || t.contains("没有" + claim)
-                    || t.contains("禁止" + claim));
+  private enum Boundary {
+    COMPLETE,
+    FRAGMENT,
+    NEGATED
+  }
+
+  private static final java.util.regex.Pattern NEGATION =
+      java.util.regex.Pattern.compile(
+          "(?:不|未|没有|没|禁止|否认|并非|不是|不代表|不等于|尚无证据表明|不能证明|无法确认|并不意味着|\\b(?:not|never|no|without|denies|denied|cannot|\\w+n['’]t)\\s*)$");
+
+  // A match inside a sentence is useful for search, but cannot prove a claim on its own.
+  private Boundary boundary(VideoContext ctx, AnalysisResult.Evidence e) {
+    String[] quotes =
+        e.source().equalsIgnoreCase("ASR+OCR")
+            ? e.content().split(" / ", 2)
+            : new String[] {e.content()};
+    boolean complete = false;
+    for (var seg : ctx.segments()) {
+      if (!containsTimestamp(seg, e.timestampMs())) continue;
+      boolean speech = e.source().equalsIgnoreCase("OCR");
+      boolean image = e.source().equalsIgnoreCase("ASR");
+      if (!speech) {
+        Boundary b = boundary(seg.transcript(), quotes[0]);
+        if (b == Boundary.NEGATED) return b;
+        speech = b == Boundary.COMPLETE;
+      }
+      if (!image) {
+        for (var frame : seg.ocrTexts()) {
+          Boundary b = boundary(frame, quotes[quotes.length - 1]);
+          if (b == Boundary.NEGATED) return b;
+          image |= b == Boundary.COMPLETE;
+        }
+      }
+      complete |= speech && image;
+    }
+    return complete ? Boundary.COMPLETE : Boundary.FRAGMENT;
+  }
+
+  private Boundary boundary(String source, String quote) {
+    String q = normalize(quote);
+    if (q.isBlank()) return Boundary.FRAGMENT;
+    boolean full = false;
+    for (String sentence : source.split("[。！!；;\\r\\n]+|(?<!\\d)\\.\\s+")) {
+      String value = normalize(sentence);
+      int at = value.indexOf(q);
+      if (at < 0) continue;
+      if (at > 0 && NEGATION.matcher(value.substring(0, at).stripTrailing()).find())
+        return Boundary.NEGATED;
+      if (value.equals(q) && !value.endsWith("?")) full = true;
+    }
+    return full ? Boundary.COMPLETE : Boundary.FRAGMENT;
   }
 
   private boolean containsTimestamp(VideoContext.VideoSegment segment, long timestampMs) {
@@ -104,6 +135,13 @@ public class EvidenceVerificationService {
   private boolean contradicts(String claim, String quote) {
     var values = numbers(claim);
     if (!values.isEmpty() && !numbers(quote).containsAll(values)) return true;
+    var negated =
+        java.util.regex.Pattern.compile(
+            "否认|并非|不代表|尚无证据|不能证明|无法确认|\\b(?:not|never|cannot|no|denied|denies|\\w+n['’]t)\\b");
+    if (negated.matcher(quote).find() != negated.matcher(claim).find()) return true;
+    if (quote.contains("?") && !claim.contains("?")) return true;
+    if (quote.matches(".*(?:如果|假如|前提是|只有|除非|仅当|\\bif\\b).*")
+        && !claim.matches(".*(?:如果|假如|前提是|只有|除非|仅当|\\bif\\b).*")) return true;
     if (values.size() > 1 && !values.equals(numbers(quote))) return true;
     if (claim.length() == quote.length()
         && java.util.Arrays.equals(
@@ -153,13 +191,15 @@ public class EvidenceVerificationService {
   }
 
   private String normalize(String value) {
-    return value == null
-        ? ""
-        : java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
-            .toLowerCase(Locale.ROOT)
-            .replace('−', '-')
-            .replaceAll("[\\s，。！？、；：,!?;:]+", " ")
-            .replace(" ", "");
+    if (value == null) return "";
+    // Retain separators, signs and word boundaries. In particular, 1、2 and 1 2 never become 12.
+    return java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+        .toLowerCase(Locale.ROOT)
+        .replace('−', '-')
+        .strip()
+        .replaceAll("\\s+", " ")
+        .replaceAll("(?<=\\d) (?=%|万元|亿元|元|毫秒|秒|分钟|小时|年|个月|帧|gb|mb|hz|fps)", "")
+        .replaceFirst("[。.!]+$", "");
   }
 
   Verdict assess(
@@ -187,10 +227,50 @@ public class EvidenceVerificationService {
         || review.rationale().isBlank()
         || result.evidence().stream()
             .noneMatch(
-                e -> e.timestampMs() == review.timestampMs() && supportsClaim(context, claim, e)))
-      return Verdict.UNVERIFIED;
+                e ->
+                    e.timestampMs() == review.timestampMs()
+                        && supportsClaim(context, claim, e)
+                        && boundary(context, e) == Boundary.COMPLETE)) return Verdict.UNVERIFIED;
     if ("CONTRADICTED".equals(review.verdict())) return Verdict.CONTRADICTED;
     if (!"ENTAILED".equals(review.verdict())) return Verdict.UNVERIFIED;
     return best == Verdict.DIRECT ? best : Verdict.MODEL_REVIEWED;
+  }
+
+  public record Span(
+      long startMs, long endMs, String source, int frameIndex, int startOffset, int endOffset) {}
+
+  public java.util.List<Span> locate(VideoContext context, AnalysisResult.Evidence e) {
+    if (!supported(context, e)) return java.util.List.of();
+    var result = new java.util.ArrayList<Span>();
+    var quotes =
+        e.source().equalsIgnoreCase("ASR+OCR")
+            ? e.content().split(" / ", 2)
+            : new String[] {e.content()};
+    for (var s : context.segments()) {
+      if (!containsTimestamp(s, e.timestampMs())) continue;
+      if (!e.source().equalsIgnoreCase("OCR")) span(result, s, s.transcript(), quotes[0], -1);
+      if (!e.source().equalsIgnoreCase("ASR"))
+        for (int i = 0; i < s.ocrTexts().size(); i++)
+          span(result, s, s.ocrTexts().get(i), quotes[quotes.length - 1], i);
+    }
+    return java.util.List.copyOf(result);
+  }
+
+  private void span(
+      java.util.List<Span> result,
+      VideoContext.VideoSegment segment,
+      String raw,
+      String quote,
+      int frameIndex) {
+    int start = raw.indexOf(quote);
+    if (start >= 0)
+      result.add(
+          new Span(
+              segment.startMs(),
+              segment.endMs(),
+              frameIndex < 0 ? "ASR" : "OCR",
+              frameIndex,
+              start,
+              start + quote.length()));
   }
 }
