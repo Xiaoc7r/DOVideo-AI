@@ -30,22 +30,34 @@ const ALLOWED_TAGS = new Set([
 ])
 
 export function renderMarkdown(markdown) {
-  if (!markdown) return ''
+  if (!markdown) return document.createDocumentFragment()
 
   let cleanText = markdown.replace(/<think>[\s\S]*?<\/think>/gi, '')
   if (cleanText.includes('</think>')) cleanText = cleanText.split('</think>').pop()
   cleanText = cleanText.replace(/<think>[\s\S]*$/i, '')
-  if (!cleanText.trim()) return '未生成可显示的正文'
+  if (!cleanText.trim()) return textFragment('未生成可显示的正文')
 
-  const template = document.createElement('template')
-  template.innerHTML = marked.parser(linkTimestampTokens(marked.lexer(cleanText)))
-  template.content.querySelectorAll('*').forEach(sanitizeNode)
-  return template.innerHTML
+  const parsed = new DOMParser().parseFromString(
+    marked.parser(linkTimestampTokens(marked.lexer(cleanText))),
+    'text/html',
+  )
+  parsed.body.querySelectorAll('*').forEach(sanitizeNode)
+  const fragment = document.createDocumentFragment()
+  for (const node of [...parsed.body.childNodes]) {
+    fragment.appendChild(document.importNode(node, true))
+  }
+  return fragment
+}
+
+function textFragment(text) {
+  const fragment = document.createDocumentFragment()
+  if (text) fragment.appendChild(document.createTextNode(text))
+  return fragment
 }
 
 function sanitizeNode(node) {
   if (!ALLOWED_TAGS.has(node.tagName)) {
-    node.replaceWith(document.createTextNode(node.textContent || ''))
+    node.replaceWith(node.ownerDocument.createTextNode(node.textContent || ''))
     return
   }
 
