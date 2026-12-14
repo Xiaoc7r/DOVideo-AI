@@ -37,6 +37,7 @@ public class MediaCleanup {
       db.update("DELETE FROM analysis_runs WHERE media_id=?", id);
       db.update("DELETE FROM analysis_latest WHERE media_id=?", id);
       db.update("DELETE FROM agent_checkpoints WHERE media_id=?", id);
+      db.update("DELETE FROM link_imports WHERE media_id=?", id);
       db.update("DELETE FROM transcription_jobs WHERE media_id=?", id);
       db.update("DELETE FROM failed_analysis_tasks WHERE media_id=?", id);
     } catch (com.fasterxml.jackson.core.JsonProcessingException e) {

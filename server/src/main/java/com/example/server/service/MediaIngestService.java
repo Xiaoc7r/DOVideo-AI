@@ -49,6 +49,19 @@ public class MediaIngestService {
   }
 
   public MediaFile ingestUrl(String url, Long userId) throws Exception {
+    return download(
+        url,
+        (file, hash) ->
+            mediaService.saveUploadedMedia(
+                "WEB_" + file.getName(), minioUtils.uploadLocalFile(file), userId, hash));
+  }
+
+  @FunctionalInterface
+  interface Sink {
+    MediaFile save(File file, String hash) throws Exception;
+  }
+
+  MediaFile download(String url, Sink sink) throws Exception {
     if (url == null || url.isBlank()) throw new IllegalArgumentException("视频链接不能为空");
 
     File tempFile = null;
@@ -56,8 +69,7 @@ public class MediaIngestService {
       tempFile = ytDlpUtils.downloadVideo(url);
       processes.probe(tempFile.toString());
       String md5 = mediaService.calculateMd5(tempFile);
-      String fileUrl = minioUtils.uploadLocalFile(tempFile);
-      return mediaService.saveUploadedMedia("WEB_" + tempFile.getName(), fileUrl, userId, md5);
+      return sink.save(tempFile, md5);
     } finally {
       // 这份文件只是搬运工，进了 MinIO 就别继续占着本地磁盘了。
       if (tempFile != null && tempFile.exists() && !tempFile.delete()) {

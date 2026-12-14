@@ -298,6 +298,53 @@ final class AnalysisLifecycleScenarios {
     assertEquals(TaskStatus.State.QUEUED, status.current(8L, goal).state());
     assertEquals(prev.getRunId(), event.path("runId").asText());
     assertNotEquals(next.getRunId(), event.path("runId").asText());
+    exerciseImports(media, store);
     runs.stop();
+  }
+
+  private void exerciseImports(MediaService media, MinioUtils store) throws Exception {
+    db.update("INSERT INTO users(id,username,nickname,password) VALUES(1,'test','test','fixture')");
+    var tx = new org.springframework.transaction.support.TransactionTemplate(tm);
+    var ingest = mock(MediaIngestService.class);
+    var paused = new java.util.ArrayDeque<Runnable>();
+    var first = new LinkImports(db, tx, ingest, media, store, paused::add);
+    var url = "https://example.org/sample";
+    String id = first.start(url, 1L).id();
+    assertEquals(id, first.start(url, 1L).id());
+    assertEquals(1, paused.size());
+    assertThrows(NoSuchElementException.class, () -> first.get(2L, id));
+    db.update(
+        "UPDATE link_imports SET owner_token='lost',attempts=1,available=NOW(3)-INTERVAL 1 SECOND WHERE id=?",
+        id);
+    var restarted = new LinkImports(db, tx, ingest, media, store, Runnable::run);
+    var file = java.nio.file.Files.createTempFile("import-case-", ".mp4");
+    try {
+      when(ingest.download(eq(url), any()))
+          .thenAnswer(
+              i -> ((MediaIngestService.Sink) i.getArgument(1)).save(file.toFile(), "hash"));
+      when(store.uploadObject(anyString(), any(), anyLong(), anyString()))
+          .thenAnswer(i -> "http://fixture/" + i.getArgument(0));
+      restarted.recover();
+      paused.remove().run();
+      var result = restarted.get(1L, id);
+      assertEquals("COMPLETED", result.state());
+      assertNotNull(result.media());
+      verify(ingest, times(1)).download(eq(url), any());
+      assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM import_uploads", Integer.class));
+      assertEquals(
+          0,
+          db.queryForObject(
+              "SELECT COUNT(*) FROM link_imports WHERE source IS NOT NULL", Integer.class));
+      media.deleteOwnedMedia(result.media().id(), 1L);
+      assertThrows(NoSuchElementException.class, () -> restarted.get(1L, id));
+      db.update("INSERT INTO import_uploads VALUES('lost',NOW(3))");
+      restarted.sweep();
+      verify(store).removeObject("imports/lost.mp4");
+      doThrow(new IllegalArgumentException("invalid")).when(ingest).download(eq(url), any());
+      var invalid = restarted.start(url, 1L);
+      assertEquals("FAILED", restarted.get(1L, invalid.id()).state());
+    } finally {
+      java.nio.file.Files.deleteIfExists(file);
+    }
   }
 }
