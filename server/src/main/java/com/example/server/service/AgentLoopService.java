@@ -160,6 +160,7 @@ public class AgentLoopService {
           critiqueRound(
               mediaId,
               relevantContext,
+              context,
               plan,
               state.result(),
               state.round(),
@@ -178,7 +179,14 @@ public class AgentLoopService {
       checkBudget(runStartedNanos, "Agent Round " + round);
       state =
           executeRound(
-              mediaId, relevantContext, plan, state.critique(), round, runStartedNanos, profile);
+              mediaId,
+              relevantContext,
+              context,
+              plan,
+              state.critique(),
+              round,
+              runStartedNanos,
+              profile);
       if (state.critique().passed()) break;
       if (round < maxRounds) {
         relevantContext =
@@ -219,6 +227,7 @@ public class AgentLoopService {
   private AgentState executeRound(
       Long mediaId,
       VideoContext context,
+      VideoContext source,
       AgentState.AgentPlan plan,
       AgentState.CriticResult previousCritique,
       int round,
@@ -232,7 +241,7 @@ public class AgentLoopService {
         TaskStage.EXECUTOR_STARTED);
     AnalysisResult result =
         deepSeekUtils.execute(context, plan, previousCritique, executeInstruction(profile));
-    AgentState draft = new AgentState(context.userGoal(), plan, result, null, round).using(context);
+    AgentState draft = new AgentState(context.userGoal(), plan, result, null, round).using(source);
     if (mediaId != null) {
       checkpointService.saveExecutionState(mediaId, draft, modeOf(profile));
       publishStage(
@@ -243,12 +252,13 @@ public class AgentLoopService {
           TaskStage.EXECUTOR_COMPLETED);
     }
     checkBudget(runStartedNanos, "Executor");
-    return critiqueRound(mediaId, context, plan, result, round, profile, runStartedNanos);
+    return critiqueRound(mediaId, context, source, plan, result, round, profile, runStartedNanos);
   }
 
   private AgentState critiqueRound(
       Long mediaId,
       VideoContext context,
+      VideoContext source,
       AgentState.AgentPlan plan,
       AnalysisResult result,
       int round,
@@ -265,12 +275,13 @@ public class AgentLoopService {
             deepSeekUtils.critique(context, plan, result, criticInstruction(profile)));
     checkBudget(runStartedNanos, "Critic");
     critique = enforceStructureBounds(result, critique, profile);
-    critique = enforceEvidenceBounds(context, result, critique);
+    // Retrieval may clip a qualifying clause. Check quotations against the original segment.
+    critique = enforceEvidenceBounds(source, result, critique);
     telemetry.incrementCurrent("criticRounds", 1);
     if (critique.passed()) telemetry.incrementCurrent("criticPassed", 1);
 
     AgentState state =
-        new AgentState(context.userGoal(), plan, result, critique, round).using(context);
+        new AgentState(context.userGoal(), plan, result, critique, round).using(source);
     if (mediaId != null) {
       checkpointService.saveCriticState(mediaId, state, modeOf(profile));
       String message;

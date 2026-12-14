@@ -160,4 +160,43 @@ class ClaimCorpusTest {
         EvidenceVerificationService.Verdict.CONTRADICTED,
         new EvidenceVerificationService().assess(context, claim, result, review));
   }
+
+  @Test
+  void retrievalCannotTurnClippedNegationIntoProof() {
+    var source =
+        new VideoContext(
+            "test", "goal", List.of(new VideoContext.VideoSegment(0, 60000, "不支持退款", null, null)));
+    var fragment =
+        new VideoContext(
+            "test", "goal", List.of(new VideoContext.VideoSegment(0, 60000, "支持退款", null, null)));
+    var retrieval = mock(LongVideoContextService.class);
+    when(retrieval.selectRelevant(null, source)).thenReturn(fragment);
+    var model = mock(DeepSeekUtils.class);
+    var telemetry = mock(AgentTelemetry.class);
+    when(telemetry.currentUsage()).thenReturn(new AgentTelemetry.BudgetUsage(0, 0));
+    when(model.plan(any(), any())).thenReturn(new AgentState.AgentPlan("goal", List.of("分析退款")));
+    when(model.critique(any(), any(), any(), any()))
+        .thenReturn(new AgentState.CriticResult(true, null, null, null, null));
+    var draft =
+        new AnalysisResult(
+            "退款规则",
+            List.of("支持退款"),
+            List.of(new AnalysisResult.Evidence(0, "ASR", "支持退款", "支持退款")),
+            List.of(),
+            List.of());
+    when(model.execute(any(), any(), any(), any())).thenReturn(draft);
+    var loop =
+        new AgentLoopService(
+            model,
+            retrieval,
+            null,
+            telemetry,
+            new EvidenceVerificationService(),
+            null,
+            1,
+            20000,
+            10000,
+            0);
+    assertFalse(loop.run(source).critique().passed());
+  }
 }
