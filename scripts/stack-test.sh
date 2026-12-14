@@ -34,6 +34,7 @@ SQL
 export JACOCO_AGENT="$HOME/.m2/repository/org/jacoco/org.jacoco.agent/0.8.13/org.jacoco.agent-0.8.13-runtime.jar"
 export COVERAGE="$root/server/target/jacoco.exec"
 python3 -u "$root/scripts/stack_test.py" "$root"/server/target/server-*.jar
+docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" -N -B "$MYSQL_DATABASE"' < "$root/scripts/audit-orphans.sql"
 cd "$root/server"
 bash ../scripts/ci-maven.sh -B org.jacoco:jacoco-maven-plugin:0.8.13:report
 python3 ../scripts/check-coverage.py target/site/jacoco/jacoco.xml --stack
