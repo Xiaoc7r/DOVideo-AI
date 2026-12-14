@@ -14,13 +14,14 @@ public record QueuedAnalysisExpiry(
     TaskEventService events) {
   @Scheduled(fixedDelay = 30000)
   public void expire() {
-    for (var msg : runs.expiredUnclaimed()) {
+    for (var item : runs.expired()) {
+      var msg = item.message();
       var mode = AnalysisMode.fromNullable(msg.getMode());
-      String reason = "分析任务排队超时";
-      try {
+      String reason = item.attempts() == 0 ? "分析任务排队超时" : "分析任务已超时，执行租约已失效";
+      try (var ignored = RunContext.bind(msg, 0)) {
         if (failures.recordAndFinish(
             msg,
-            0,
+            item.attempts(),
             new java.util.concurrent.TimeoutException(reason),
             true,
             () ->

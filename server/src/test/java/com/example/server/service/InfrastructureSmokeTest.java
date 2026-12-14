@@ -160,6 +160,7 @@ class InfrastructureSmokeTest {
         s -> assertTrue(failures.recordAndFinish(msg, 1, fault, false, () -> {})));
     assertFalse(runs.active("test"));
     assertFalse(failures.recordAndFinish(msg, 1, fault, false, () -> fail("duplicate")));
+    new AnalysisLifecycleScenarios().exercise(ds);
     db.execute(
         "ALTER TABLE media_files DROP INDEX idx_media_content_hash,DROP COLUMN content_hash");
     db.execute("ALTER TABLE failed_analysis_tasks DROP COLUMN mode");

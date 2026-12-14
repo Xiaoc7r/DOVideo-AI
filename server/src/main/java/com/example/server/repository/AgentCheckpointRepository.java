@@ -74,6 +74,7 @@ public class AgentCheckpointRepository {
       Object value) {
     try {
       String payload = objectMapper.writeValueAsString(value);
+      requireWriter(mediaId);
       // 数据库是恢复真源，缓存失效只影响速度，不影响用户继续任务。
       checkpointMapper.upsert(mediaId, checkpointName, stage.name(), payload);
       checkpointMapper.upsert(mediaId, stageCheckpointName, stage.name(), null);
@@ -93,6 +94,7 @@ public class AgentCheckpointRepository {
       Object value) {
     try {
       String payload = objectMapper.writeValueAsString(value);
+      requireWriter(mediaId);
       checkpointMapper.upsert(mediaId, checkpointName, stage.name(), payload);
       afterCommit(() -> cacheField(redisKey, field, payload, stage.name()));
     } catch (Exception e) {
@@ -100,7 +102,9 @@ public class AgentCheckpointRepository {
     }
   }
 
+  @Transactional
   public void writeStage(Long mediaId, String checkpointName, String redisKey, TaskStage stage) {
+    requireWriter(mediaId);
     checkpointMapper.upsert(mediaId, checkpointName, stage.name(), null);
     afterCommit(() -> cacheStage(redisKey, stage.name()));
   }
@@ -206,5 +210,14 @@ public class AgentCheckpointRepository {
   // Mutable goal snapshots require read-after-commit consistency. Immutable media stays cached.
   private boolean mutableGoal(String key) {
     return key.startsWith("goal:") || key.startsWith("revision:") || key.startsWith("previous:");
+  }
+
+  private void requireWriter(Long mediaId) {
+    var run = com.example.server.service.RunContext.current();
+    if (!mediaId.equals(checkpointMapper.lockMedia(mediaId))
+        || (run != null
+            && run.attempt() > 0
+            && !run.id().equals(checkpointMapper.lockDelivery(mediaId, run.id(), run.attempt()))))
+      throw new java.util.NoSuchElementException("媒体已删除或分析执行权已失效");
   }
 }

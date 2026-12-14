@@ -22,6 +22,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 @Component
 public class MinioUtils {
+  private final com.example.server.service.ArtifactWrites writes;
 
   private static final Logger log = LoggerFactory.getLogger(MinioUtils.class);
 
@@ -29,10 +30,10 @@ public class MinioUtils {
   private final String bucketName;
   private final String endpoint;
 
-  public MinioUtils(
+  public MinioUtils(com.example.server.service.ArtifactWrites writes,
       MinioClient minioClient,
       @Value("${minio.bucketName}") String bucketName,
-      @Value("${minio.endpoint}") String endpoint) {
+      @Value("${minio.endpoint}") String endpoint) {this.writes=writes;
     this.minioClient = minioClient;
     this.bucketName = bucketName;
     this.endpoint = endpoint.replaceAll("/+$", "");
@@ -71,6 +72,11 @@ public class MinioUtils {
             : objectPrefix.replaceAll("^/+|/+$", "") + "/";
     String objectName = normalizedPrefix + UUID.randomUUID() + fileSuffix(originalFilename);
     validateObjectName(objectName);
+    var run = com.example.server.service.RunContext.current();
+    String ticket =
+        run != null && "evidence-frames".equals(objectPrefix)
+            ? writes.reserve(run.mediaId(), objectUrl(objectName))
+            : null;
     String contentType = Files.probeContentType(file.toPath());
     if (contentType == null) contentType = "application/octet-stream";
     try (FileInputStream inputStream = new FileInputStream(file)) {
@@ -79,6 +85,8 @@ public class MinioUtils {
                   inputStream, file.length(), -1)
               .contentType(contentType)
               .build());
+    } finally {
+      if (ticket != null) writes.settled(ticket);
     }
     return objectUrl(objectName);
   }

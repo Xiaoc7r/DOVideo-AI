@@ -54,8 +54,10 @@ class AgentCheckpointRepositoryTest {
     StringRedisTemplate redis = mock(StringRedisTemplate.class);
     HashOperations<String, Object, Object> hashes = mock(HashOperations.class);
     when(redis.opsForHash()).thenReturn(hashes);
+    var mapper = mock(AgentCheckpointMapper.class);
+    when(mapper.lockMedia(7L)).thenReturn(7L);
     AgentCheckpointRepository repository =
-        new AgentCheckpointRepository(redis, new ObjectMapper(), mock(AgentCheckpointMapper.class));
+        new AgentCheckpointRepository(redis, new ObjectMapper(), mapper);
     repository.write(7L, "plan", "stage", "key", "plan", TaskStage.PLAN_COMPLETED, "payload");
     verify(hashes).putAll("key", Map.of("plan", "\"payload\"", "stage", "PLAN_COMPLETED"));
     verify(hashes, never()).put(anyString(), any(), any());

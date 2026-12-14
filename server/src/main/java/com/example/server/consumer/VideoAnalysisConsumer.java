@@ -11,6 +11,7 @@ import com.example.server.service.AgentLoopService;
 import com.example.server.service.AiService;
 import com.example.server.service.FailedAnalysisTaskService;
 import com.example.server.service.MediaService;
+import com.example.server.service.RunContext;
 import com.example.server.service.TaskEventService;
 import com.example.server.utils.AnalysisTaskKeys;
 import java.time.Duration;
@@ -134,6 +135,8 @@ public class VideoAnalysisConsumer
     boolean contentAcquired = false;
     boolean retainRun = false;
     long attempt = 0;
+    Runnable stopHeartbeat = null;
+    RunContext.Scope delivery = null;
     try {
       acquired = lock.tryLock();
       if (!acquired) {
@@ -143,6 +146,8 @@ public class VideoAnalysisConsumer
       if (msg.getRunId() != null) {
         attempt = runs.begin(activeKey, msg.getRunId());
         if (attempt == 0) return;
+        delivery = RunContext.bind(msg, (int) attempt);
+        stopHeartbeat = runs.heartbeat(msg.getRunId(), (int) attempt);
       } else {
         if (runs.active(activeKey)) return;
         Long count = redisTemplate.opsForValue().increment(attemptsKey);
@@ -315,6 +320,9 @@ public class VideoAnalysisConsumer
     } finally {
       if (acquired) {
         try {
+          if (stopHeartbeat != null) stopHeartbeat.run();
+          if (retainRun && attempt > 0 && msg.getRunId() != null)
+            runs.release(msg.getRunId(), (int) attempt);
           if (!retainRun && attempt > 0) {
             if (msg.getRunId() != null) runs.finish(msg.getRunId());
             else redisTemplate.delete(java.util.List.of(activeKey, attemptsKey));
@@ -325,6 +333,7 @@ public class VideoAnalysisConsumer
           log.warn("video_analysis_active_cleanup_failed mediaId={}", mediaId, cleanupError);
         } finally {
           try {
+            if (delivery != null) delivery.close();
             if (contentAcquired && contentLock.isHeldByCurrentThread()) contentLock.unlock();
           } finally {
             if (lock.isHeldByCurrentThread()) lock.unlock();

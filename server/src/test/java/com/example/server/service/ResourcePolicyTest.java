@@ -34,7 +34,7 @@ class ResourcePolicyTest {
   @Test
   void accountsForProviderUsageFallbackAndRemainingCost() {
     var redis = mock(StringRedisTemplate.class, RETURNS_DEEP_STUBS);
-    var t = new AgentTelemetry(redis, new ObjectMapper().findAndRegisterModules());
+    var t = new AgentTelemetry(redis, new ObjectMapper().findAndRegisterModules(),null);
     t.start(1L, "goal");
     try {
       t.modelCall("A", "a", "b", 2, 4, System.nanoTime(), new TokenUsage(40, 20));
@@ -92,7 +92,7 @@ class ResourcePolicyTest {
   void modelPreflightMustStopBeforeSubmittingOrWrappingTheFailure() {
     var executor = mock(org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor.class);
     var json = new ObjectMapper();
-    var telemetry = new AgentTelemetry(null, json);
+    var telemetry = new AgentTelemetry(null, json,null);
     var model =
         new com.example.server.utils.DeepSeekUtils(
             "fixture", "http://127.0.0.1:1/v1", "test", 1, 0, 0, 0, 1, telemetry, json, executor);

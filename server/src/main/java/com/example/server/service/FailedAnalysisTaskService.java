@@ -165,10 +165,13 @@ public class FailedAnalysisTaskService {
       Throwable failure,
       boolean onlyUnclaimed,
       Runnable stage) {
-    if (message.getRunId() != null && !runs.removeFailed(message.getRunId(), onlyUnclaimed))
-      return false;
-    record(message, attempts, failure);
-    stage.run();
-    return true;
+    return runs.fail(
+        message,
+        attempts,
+        onlyUnclaimed,
+        () -> {
+          record(message, attempts, failure);
+          stage.run();
+        });
   }
 }

@@ -22,6 +22,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class AgentTelemetry {
+  private final AnalysisRuns runs;
 
   private static final Logger log = LoggerFactory.getLogger(AgentTelemetry.class);
   private static final int MAX_TRACES = 500;
@@ -34,7 +35,7 @@ public class AgentTelemetry {
   private final StringRedisTemplate redisTemplate;
   private final ObjectMapper objectMapper;
 
-  public AgentTelemetry(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
+  public AgentTelemetry(StringRedisTemplate redisTemplate, ObjectMapper objectMapper,AnalysisRuns runs) { this.runs=runs;
     this.redisTemplate = redisTemplate;
     this.objectMapper = objectMapper;
   }
@@ -57,6 +58,12 @@ public class AgentTelemetry {
     }
     String traceId = UUID.randomUUID().toString();
     var data = new TraceData(traceId, taskId, goalDigest, taskKey);
+    var run = RunContext.current();
+    if (run != null && run.attempt() > 0) {
+      var usage = runs.usage(run);
+      data.increment("budgetTokens", usage.estimatedTokens());
+      data.estimatedCost.add(usage.estimatedCost());
+    }
     traces.put(traceId, data);
     running.put(traceId, data);
     latestTraceByTask.put(taskKey, traceId);
@@ -147,6 +154,10 @@ public class AgentTelemetry {
     String traceId = currentTrace.get();
     TraceData trace = traceId == null ? null : find(traceId);
     if (trace == null) return;
+    double cost =
+        (inputTokens * inputPricePerMillion + outputTokens * outputPricePerMillion) / 1_000_000D;
+    var run = RunContext.current();
+    if (run != null && run.attempt() > 0) runs.charge(run, inputTokens + outputTokens, cost);
     trace.increment("budgetTokens", inputTokens + outputTokens);
     if (reported) {
       trace.increment("inputTokensReported", inputTokens);
@@ -156,9 +167,7 @@ public class AgentTelemetry {
     trace.increment("modelCalls", 1);
     trace.increment("inputTokensEstimated", estimatedIn);
     trace.increment("outputTokensEstimated", estimatedOut);
-    trace.estimatedCost.add(
-        inputTokens * inputPricePerMillion / 1_000_000D
-            + outputTokens * outputPricePerMillion / 1_000_000D);
+    trace.estimatedCost.add(cost);
     stage(traceId, stage, startedNanos, true);
   }
 
