@@ -49,7 +49,7 @@ public class AgentCheckpointRepository {
   public TaskStage readStage(Long mediaId, String checkpointName, String redisKey) {
     try {
       Object cached =
-          mutableGoal(checkpointName) ? null : redisTemplate.opsForHash().get(redisKey, "stage");
+          databaseOnly(checkpointName) ? null : redisTemplate.opsForHash().get(redisKey, "stage");
       if (cached != null) {
         TaskStage stage = TaskStage.from(cached.toString());
         if (stage != null) return stage;
@@ -59,7 +59,7 @@ public class AgentCheckpointRepository {
       log.warn("agent_checkpoint_stage_cache_read_failed mediaId={}", mediaId, e);
     }
     String persisted = checkpointMapper.findStage(mediaId, checkpointName);
-    if (persisted != null && !mutableGoal(checkpointName)) cacheStage(redisKey, persisted);
+    if (persisted != null && !databaseOnly(checkpointName)) cacheStage(redisKey, persisted);
     return TaskStage.from(persisted);
   }
 
@@ -78,7 +78,8 @@ public class AgentCheckpointRepository {
       // 数据库是恢复真源，缓存失效只影响速度，不影响用户继续任务。
       checkpointMapper.upsert(mediaId, checkpointName, stage.name(), payload);
       checkpointMapper.upsert(mediaId, stageCheckpointName, stage.name(), null);
-      afterCommit(() -> cacheField(redisKey, field, payload, stage.name()));
+      if (!databaseOnly(checkpointName))
+        afterCommit(() -> cacheField(redisKey, field, payload, stage.name()));
     } catch (Exception e) {
       throw new IllegalStateException("保存 Agent Checkpoint 失败", e);
     }
@@ -96,7 +97,8 @@ public class AgentCheckpointRepository {
       String payload = objectMapper.writeValueAsString(value);
       requireWriter(mediaId);
       checkpointMapper.upsert(mediaId, checkpointName, stage.name(), payload);
-      afterCommit(() -> cacheField(redisKey, field, payload, stage.name()));
+      if (!databaseOnly(checkpointName))
+        afterCommit(() -> cacheField(redisKey, field, payload, stage.name()));
     } catch (Exception e) {
       throw new IllegalStateException("保存 Agent Checkpoint 失败", e);
     }
@@ -106,15 +108,18 @@ public class AgentCheckpointRepository {
   public void writeStage(Long mediaId, String checkpointName, String redisKey, TaskStage stage) {
     requireWriter(mediaId);
     checkpointMapper.upsert(mediaId, checkpointName, stage.name(), null);
-    afterCommit(() -> cacheStage(redisKey, stage.name()));
+    if (!databaseOnly(checkpointName)) afterCommit(() -> cacheStage(redisKey, stage.name()));
   }
 
+  @Transactional
   public void deleteByPrefix(Long mediaId, String checkpointPrefix) {
+    requireWriter(mediaId);
     checkpointMapper.deleteByPrefix(mediaId, checkpointPrefix);
   }
 
   @Transactional
   public void delete(Long mediaId, String checkpointName, String redisKey) {
+    requireWriter(mediaId);
     checkpointMapper.delete(mediaId, checkpointName);
     afterCommit(
         () -> {
@@ -134,7 +139,7 @@ public class AgentCheckpointRepository {
       Long mediaId, String checkpointName, String redisKey, String field, JsonReader<T> reader) {
     try {
       Object cached =
-          mutableGoal(checkpointName) ? null : redisTemplate.opsForHash().get(redisKey, field);
+          databaseOnly(checkpointName) ? null : redisTemplate.opsForHash().get(redisKey, field);
       if (cached != null) return reader.read(cached.toString());
     } catch (Exception e) {
       log.warn("agent_checkpoint_cache_read_failed key={} field={}", redisKey, field, e);
@@ -146,7 +151,7 @@ public class AgentCheckpointRepository {
       T value = reader.read(payload);
       // A plan/result row records when that particular value was written, not the
       // current workflow stage. Rehydrating an older field must not rewind progress.
-      if (!mutableGoal(checkpointName)) cacheField(redisKey, field, payload, null);
+      if (!databaseOnly(checkpointName)) cacheField(redisKey, field, payload, null);
       return value;
     } catch (Exception e) {
       throw new IllegalStateException("读取 Agent Checkpoint 失败: " + checkpointName, e);
@@ -208,8 +213,9 @@ public class AgentCheckpointRepository {
   }
 
   // Mutable goal snapshots require read-after-commit consistency. Immutable media stays cached.
-  private boolean mutableGoal(String key) {
-    return key.equals("media:context")
+  private boolean databaseOnly(String key) {
+    return key.startsWith("media:")
+        || key.startsWith("vector:")
         || key.startsWith("goal:")
         || key.startsWith("revision:")
         || key.startsWith("previous:");
@@ -222,5 +228,12 @@ public class AgentCheckpointRepository {
             && run.attempt() > 0
             && !run.id().equals(checkpointMapper.lockDelivery(mediaId, run.id(), run.attempt()))))
       throw new java.util.NoSuchElementException("媒体已删除或分析执行权已失效");
+  }
+
+  @Transactional
+  public void retireFrames(Long mediaId, java.util.Set<String> paths) {
+    if (paths.isEmpty()) return;
+    requireWriter(mediaId);
+    paths.forEach(path -> checkpointMapper.retireFrame(mediaId, path));
   }
 }

@@ -130,7 +130,9 @@ public class AgentCheckpointService {
         new TypeReference<List<VideoChunk>>() {});
   }
 
+  @Transactional
   public void saveContext(Long mediaId, VideoContext context) {
+    VideoContext previous = loadContext(mediaId);
     VideoContext reusableContext = context.forGoal("");
     checkpointRepository.write(
         mediaId,
@@ -140,6 +142,13 @@ public class AgentCheckpointService {
         "context",
         TaskStage.CONTEXT_COMPLETED,
         reusableContext);
+    if (previous != null) {
+      // An older upload ticket may already have been collected while this frame was current.
+      var retired = new java.util.HashSet<String>();
+      previous.segments().forEach(segment -> retired.addAll(segment.evidenceFrames()));
+      reusableContext.segments().forEach(segment -> retired.removeAll(segment.evidenceFrames()));
+      checkpointRepository.retireFrames(mediaId, retired);
+    }
   }
 
   String pendingVectorKey() {

@@ -252,7 +252,7 @@ public class VideoAnalysisConsumer
           mediaId,
           msg.getUserGoal(),
           mode,
-          TaskStatus.of(TaskStatus.State.FAILED, e.getMessage()),
+          failureStatus(msg, mode, e.getMessage()),
           TaskStage.BUDGET_EXHAUSTED);
       log.warn("video_analysis_budget_exhausted mediaId={} reason={}", mediaId, e.getMessage());
       return;
@@ -298,7 +298,7 @@ public class VideoAnalysisConsumer
               mediaId,
               msg.getUserGoal(),
               mode,
-              TaskStatus.of(TaskStatus.State.FAILED, "分析失败，已进入人工处理队列"),
+              failureStatus(msg, mode, "分析失败，已进入人工处理队列"),
               TaskStage.DEAD_LETTERED);
           log.error(
               "video_analysis_dead_lettered mediaId={} attempts={} permanent={}",
@@ -478,5 +478,11 @@ public class VideoAnalysisConsumer
     } catch (RuntimeException e) {
       log.warn("analysis_stage_checkpoint_failed mediaId={} stage={}", mediaId, stage, e);
     }
+  }
+
+  private TaskStatus failureStatus(AnalysisTaskMsg msg, AnalysisMode mode, String reason) {
+    return msg.isRevision()
+        ? checkpointService.revisionFailure(msg.getMediaId(), msg.getUserGoal(), mode, reason)
+        : TaskStatus.of(TaskStatus.State.FAILED, reason);
   }
 }

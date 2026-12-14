@@ -92,7 +92,6 @@ public class QdrantVectorStore {
 
   public List<VectorHit> search(Long mediaId, List<Double> queryEmbedding, int limit) {
     if (!enabled || queryEmbedding.isEmpty()) return List.of();
-    String ticket = writes.reserve(mediaId, null);
     try {
       ensureCollection(queryEmbedding.size());
       JSONObject match = new JSONObject();

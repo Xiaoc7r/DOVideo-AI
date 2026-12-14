@@ -176,10 +176,27 @@ final class AnalysisLifecycleScenarios {
             runs, ai, locks, redis, cp, mq, failures, media, events, "dead", 2);
     start(6L, false, runs, cp);
     runs.finish(runs.currentId(key(6L)));
+    when(store.isManagedFile(anyString(), eq("evidence-frames"))).thenReturn(true);
+    var retired = "http://fixture/evidence-frames/retired";
+    var retained = "http://fixture/evidence-frames/retained";
     cp.saveContext(
         6L,
         new VideoContext(
-            "test", goal, List.of(new VideoContext.VideoSegment(0, 60000, "control", null, null))));
+            "test",
+            goal,
+            List.of(
+                new VideoContext.VideoSegment(
+                    0, 60000, "partial", null, List.of(retired, retained)))));
+    cp.saveContext(
+        6L,
+        new VideoContext(
+            "test",
+            goal,
+            List.of(new VideoContext.VideoSegment(0, 60000, "control", null, List.of(retained)))));
+    clean.sweepWrites();
+    verify(store).removeFile(retired);
+    verify(store, never()).removeFile(retained);
+    assertEquals(0, count("artifact_writes", 6L));
     media.deleteOwnedMedia(6L, 1L);
     clean.retry();
     assertDeleted(6L);
@@ -221,6 +238,11 @@ final class AnalysisLifecycleScenarios {
     assertEquals(0, runs.begin(key(5L), old.id()));
     runs.charge(old, 70, 0.125);
     db.update("UPDATE analysis_runs SET lease_until=NOW(3)-INTERVAL 1 SECOND WHERE media_id=5");
+    try (var expired = RunContext.bind(claimed, 1)) {
+      runs.finish(old.id());
+      assertTrue(runs.active(key(5L)));
+      assertThrows(java.util.NoSuchElementException.class, () -> cp.cancelStagedRevision(5L, goal));
+    }
     assertEquals(2, runs.begin(key(5L), old.id()));
     assertEquals(70, runs.usage(new RunContext(5L, old.id(), 2)).estimatedTokens());
     assertEquals(0.125, runs.usage(old).estimatedCost());

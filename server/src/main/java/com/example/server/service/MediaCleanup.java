@@ -85,13 +85,14 @@ public class MediaCleanup {
             db.queryForList("SELECT id FROM media_files WHERE id=?", Long.class, media).isEmpty();
         if (path == null) {
           if (deleted) vectors.deleteMedia(media);
-        } else if (deleted
-            || db.queryForList(
-                    "SELECT 1 FROM agent_checkpoints WHERE media_id=? AND checkpoint_key='media:context' AND LOCATE(?,payload)>0",
-                    Integer.class,
-                    media,
-                    path)
-                .isEmpty()) {
+        } else if (objects.isManagedFile(path, "evidence-frames")
+            && (deleted
+                || db.queryForList(
+                        "SELECT 1 FROM agent_checkpoints WHERE media_id=? AND checkpoint_key='media:context' AND LOCATE(?,payload)>0",
+                        Integer.class,
+                        media,
+                        path)
+                    .isEmpty())) {
           objects.removeFile(path);
         }
         db.update("DELETE FROM artifact_writes WHERE id=?", ticket);

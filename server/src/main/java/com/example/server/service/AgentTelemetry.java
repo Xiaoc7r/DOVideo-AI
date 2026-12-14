@@ -159,7 +159,13 @@ public class AgentTelemetry {
     double cost =
         (inputTokens * inputPricePerMillion + outputTokens * outputPricePerMillion) / 1_000_000D;
     var run = RunContext.current();
-    if (run != null && run.attempt() > 0) runs.charge(run, inputTokens + outputTokens, cost);
+    if (run != null && run.attempt() > 0) {
+      try {
+        runs.charge(run, inputTokens + outputTokens, cost);
+      } catch (RuntimeException unavailable) {
+        throw new AgentLoopService.BudgetExceededException("用量无法入账，停止追加模型调用", unavailable);
+      }
+    }
     trace.increment("budgetTokens", inputTokens + outputTokens);
     if (reported) {
       trace.increment("inputTokensReported", inputTokens);

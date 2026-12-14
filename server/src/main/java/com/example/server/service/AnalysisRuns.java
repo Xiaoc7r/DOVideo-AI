@@ -88,7 +88,7 @@ public class AnalysisRuns {
     var c = RunContext.current();
     int attempt = c == null ? 0 : c.attempt();
     if (db.update(
-            "DELETE FROM analysis_runs WHERE run_id=? AND (?=0 OR attempts=?)",
+            "DELETE FROM analysis_runs WHERE run_id=? AND (?=0 OR (attempts=? AND lease_until>NOW(3)))",
             id,
             attempt,
             attempt)
