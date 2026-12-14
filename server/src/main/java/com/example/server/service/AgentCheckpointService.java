@@ -4,6 +4,7 @@ import com.example.server.dto.AgentFeedback;
 import com.example.server.dto.AgentState;
 import com.example.server.dto.AnalysisMode;
 import com.example.server.dto.TaskStage;
+import com.example.server.dto.TaskStatus;
 import com.example.server.dto.VideoChunk;
 import com.example.server.dto.VideoContext;
 import com.example.server.repository.AgentCheckpointRepository;
@@ -110,14 +111,14 @@ public class AgentCheckpointService {
     rememberGoalKey(mediaId, key);
   }
 
-  private String chunkField = "chunks:v2";
+  private String chunkField = "chunks:v3";
 
   @org.springframework.beans.factory.annotation.Autowired
   void configureChunkSchema(
       @org.springframework.beans.factory.annotation.Value("${ai.embedding.model}") String model,
       @org.springframework.beans.factory.annotation.Value("${ai.embedding.revision:1}")
           String revision) {
-    chunkField = "chunks:v2:" + AnalysisTaskKeys.goalDigest(model + "|" + revision);
+    chunkField = "chunks:v3:" + AnalysisTaskKeys.goalDigest(model + "|" + revision);
   }
 
   public List<VideoChunk> loadChunks(Long mediaId) {
@@ -129,8 +130,10 @@ public class AgentCheckpointService {
         new TypeReference<List<VideoChunk>>() {});
   }
 
+  @Transactional
   public void saveContext(Long mediaId, VideoContext context) {
-    VideoContext reusableContext = new VideoContext(context.source(), "", context.segments());
+    VideoContext previous = loadContext(mediaId);
+    VideoContext reusableContext = context.forGoal("");
     checkpointRepository.write(
         mediaId,
         mediaCheckpoint("context"),
@@ -139,6 +142,13 @@ public class AgentCheckpointService {
         "context",
         TaskStage.CONTEXT_COMPLETED,
         reusableContext);
+    if (previous != null) {
+      // An older upload ticket may already have been collected while this frame was current.
+      var retired = new java.util.HashSet<String>();
+      previous.segments().forEach(segment -> retired.addAll(segment.evidenceFrames()));
+      reusableContext.segments().forEach(segment -> retired.removeAll(segment.evidenceFrames()));
+      checkpointRepository.retireFrames(mediaId, retired);
+    }
   }
 
   String pendingVectorKey() {
@@ -441,5 +451,16 @@ public class AgentCheckpointService {
         revisionKey(mediaId, goal, mode) + ":previous",
         "previous",
         AgentState.class);
+  }
+
+  public TaskStatus revisionFailure(Long media, String goal, AnalysisMode mode, String message) {
+    var prior =
+        isRevisionPending(media, goal, mode)
+            ? loadResult(media, goal, mode)
+            : previous(media, goal, mode);
+    return prior == null || prior.result() == null
+        ? TaskStatus.of(TaskStatus.State.FAILED, message)
+        : new TaskStatus(
+            TaskStatus.State.FAILED, TaskStatus.completed(prior).result(), message + "，以下为上次成功的报告");
   }
 }

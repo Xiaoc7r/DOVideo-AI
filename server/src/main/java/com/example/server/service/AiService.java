@@ -178,9 +178,9 @@ public class AiService {
   private VideoContext resolveContext(
       MediaFile mediaFile, String userGoal, String traceId, AnalysisMode mode) {
     VideoContext checkpoint = checkpointService.loadContext(mediaFile.getId());
-    if (checkpoint != null) {
+    if (checkpoint != null && !checkpoint.coverage().degraded()) {
       telemetry.increment(traceId, "contextCheckpointHits", 1);
-      return new VideoContext(checkpoint.source(), userGoal, checkpoint.segments());
+      return checkpoint.forGoal(userGoal);
     }
 
     String contentHash =
@@ -203,9 +203,9 @@ public class AiService {
       // 先完成者登记的归属正是这个 mediaId，只查归属索引会被 "owner == 自己" 判空而漏掉，
       // 于是又重跑一遍完整 ASR/OCR。
       VideoContext own = checkpointService.loadContext(mediaFile.getId());
-      if (own != null) {
+      if (own != null && !own.coverage().degraded()) {
         telemetry.increment(traceId, "contextCheckpointHits", 1);
-        return new VideoContext(own.source(), userGoal, own.segments());
+        return own.forGoal(userGoal);
       }
       VideoContext afterWait = reuseContentContext(mediaFile, userGoal, traceId, contentHash);
       if (afterWait != null) return afterWait;
@@ -222,7 +222,7 @@ public class AiService {
             waitMillis);
         throw new IllegalStateException("同一视频的上下文正在构建中，稍后重试");
       }
-      return buildContext(mediaFile, userGoal, traceId, contentHash, mode);
+      return buildContext(mediaFile, userGoal, traceId, contentHash, mode, own);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new IllegalStateException("等待视频上下文构建锁被中断", e);
@@ -238,6 +238,7 @@ public class AiService {
     if (ownerMediaId == null || ownerMediaId.equals(mediaFile.getId())) return null;
 
     VideoContext ownerContext = checkpointService.loadContext(ownerMediaId);
+    if (ownerContext != null && ownerContext.coverage().degraded()) return null;
     if (ownerContext == null) {
       // 归属记录过期或对应检查点已被清理，丢弃这条索引，走正常构建。
       redisTemplate.delete(AnalysisTaskKeys.contextOwner(contentHash));
@@ -252,11 +253,16 @@ public class AiService {
         mediaFile.getId(),
         ownerMediaId,
         contentHash);
-    return new VideoContext(localized.source(), userGoal, localized.segments());
+    return localized.forGoal(userGoal);
   }
 
   private VideoContext buildContext(
-      MediaFile mediaFile, String userGoal, String traceId, String contentHash, AnalysisMode mode) {
+      MediaFile mediaFile,
+      String userGoal,
+      String traceId,
+      String contentHash,
+      AnalysisMode mode,
+      VideoContext previous) {
     taskEventService.publishAnalysis(
         mediaFile.getId(),
         userGoal,
@@ -265,15 +271,21 @@ public class AiService {
         TaskStage.VIDEO_CONTEXT);
     long started = System.nanoTime();
     try {
-      VideoContext context = videoContextService.build(mediaFile.getFilePath(), userGoal, traceId);
+      VideoContext context =
+          previous == null
+              ? videoContextService.build(mediaFile.getFilePath(), userGoal, traceId)
+              : videoContextService.recover(mediaFile.getFilePath(), userGoal, traceId, previous);
+      if (previous != null && !context.coverage().degraded())
+        OperationCounter.CONTEXT_REPAIRS.increment();
       try {
         checkpointService.saveContext(mediaFile.getId(), context);
       } catch (RuntimeException e) {
-        videoContextService.deleteEvidenceFrames(context);
+        if (previous == null || previous.coverage().ocr().missing())
+          videoContextService.deleteEvidenceFrames(context);
         throw e;
       }
       // 先落盘再登记归属：登记成功即意味着该上下文确实可被读取，避免别人拿到空索引。
-      rememberContextOwner(contentHash, mediaFile.getId());
+      if (!context.coverage().degraded()) rememberContextOwner(contentHash, mediaFile.getId());
       telemetry.stage(traceId, TaskStage.VIDEO_CONTEXT.name(), started, true);
       return context;
     } catch (RuntimeException e) {
@@ -333,8 +345,7 @@ public class AiService {
                 retrieveEvidenceWithFunctionCalling(mediaId, context, question);
             String followUpGoal =
                 contextualQuestion(originalGoal, previous, question, history, evidenceSummary);
-            VideoContext followUpContext =
-                new VideoContext(context.source(), followUpGoal, context.segments());
+            VideoContext followUpContext = context.forGoal(followUpGoal);
             String answer =
                 TaskStatus.completed(
                         agentLoopService.run(null, followUpContext, modeRegistry.of(resolvedMode)))
@@ -356,7 +367,7 @@ public class AiService {
     telemetry.bind(traceId);
     long started = System.nanoTime();
     try (var scope = AgentExecutionBudget.open(90000)) {
-      VideoContext searchContext = new VideoContext(context.source(), query, context.segments());
+      VideoContext searchContext = context.forGoal(query);
       List<VideoEvidenceHit> hits = longVideoContextService.searchEvidence(mediaId, searchContext);
       telemetry.stage(traceId, TaskStage.RETRIEVAL.name(), started, true);
       return hits.stream()
@@ -421,17 +432,15 @@ public class AiService {
     if (mediaFile == null) throw new IllegalArgumentException("media does not exist: " + mediaId);
 
     VideoContext sourceContext = checkpointService.loadContext(sourceMediaId);
-    if (sourceContext == null) return false;
+    if (sourceContext == null || sourceContext.coverage().degraded() || state.degraded())
+      return false;
     VideoContext local = checkpointService.loadContext(mediaId);
     if (!mediaId.equals(sourceMediaId) && local == null) {
       checkpointService.saveContext(
           mediaId, reusableContext(mediaFile.getFilePath(), sourceContext));
     }
     if (state.plan() != null) checkpointService.savePlan(mediaId, state.goal(), mode, state.plan());
-    checkpointService.saveResult(
-        mediaId,
-        new AgentState(state.goal(), state.plan(), state.result(), state.critique(), state.round()),
-        mode);
+    checkpointService.saveResult(mediaId, state, mode);
     persistResult(mediaFile, state, (local == null ? sourceContext : local).transcriptText());
     return true;
   }
@@ -452,7 +461,8 @@ public class AiService {
                             ? java.util.List.of()
                             : java.util.List.of(
                                 targetSource + "#timestampMs=" + segment.startMs())))
-            .toList());
+            .toList(),
+        sourceContext.coverage());
   }
 
   private String contextualQuestion(
@@ -547,8 +557,7 @@ public class AiService {
           List.of(searchTool),
           arguments -> {
             String query = extractQuery(arguments);
-            VideoContext searchContext =
-                new VideoContext(context.source(), query, context.segments());
+            VideoContext searchContext = context.forGoal(query);
             List<VideoEvidenceHit> hits =
                 longVideoContextService.searchEvidence(mediaId, searchContext);
             return formatHits(hits);
@@ -615,7 +624,7 @@ public class AiService {
     mediaFileMapper.updateById(update);
     // Preserve the existing analysis-to-transcript behavior without overwriting
     // a separate transcription that completed while the Agent was running.
-    if (transcript != null && !transcript.isBlank()) {
+    if (!agentState.degraded() && transcript != null && !transcript.isBlank()) {
       MediaFile transcriptUpdate = new MediaFile();
       transcriptUpdate.setTranscriptText(transcript);
       mediaFileMapper.update(

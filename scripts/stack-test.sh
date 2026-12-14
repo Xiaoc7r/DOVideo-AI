@@ -21,13 +21,20 @@ export SILICONFLOW_BASE_URL=http://127.0.0.1:18997/v1 ASR_URL=http://127.0.0.1:1
 trap 'cd "$sandbox"; docker compose down --volumes --remove-orphans' EXIT
 export METRICS_ENABLED=true METRICS_TOKEN="$(openssl rand -hex 24)"
 bash scripts/dev-up.sh
+# Exercise the real migrations in a separate empty schema inside this disposable Compose project.
+docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' <<'SQL'
+CREATE DATABASE dovideo_ci;
+GRANT ALL ON dovideo_ci.* TO 'dovideo'@'%';
+SQL
 (
+  export DOVIDEO_IT_PORT=3307 DOVIDEO_IT_USER="$MYSQL_APP_USER" DOVIDEO_IT_PASSWORD="$DB_PASSWORD" DOVIDEO_MEDIA_IT=1
   cd "$root/server"
   bash ../scripts/ci-maven.sh -B org.jacoco:jacoco-maven-plugin:0.8.13:prepare-agent package
 )
 export JACOCO_AGENT="$HOME/.m2/repository/org/jacoco/org.jacoco.agent/0.8.13/org.jacoco.agent-0.8.13-runtime.jar"
 export COVERAGE="$root/server/target/jacoco.exec"
 python3 -u "$root/scripts/stack_test.py" "$root"/server/target/server-*.jar
+docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" -N -B "$MYSQL_DATABASE"' < "$root/scripts/audit-orphans.sql"
 cd "$root/server"
 bash ../scripts/ci-maven.sh -B org.jacoco:jacoco-maven-plugin:0.8.13:report
 python3 ../scripts/check-coverage.py target/site/jacoco/jacoco.xml --stack

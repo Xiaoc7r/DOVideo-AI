@@ -49,6 +49,28 @@ public class AnalysisDispatchService {
 
   public SubmissionResult submit(
       MediaFile file, String goal, AgentFeedback revision, AnalysisMode mode) {
+    return submitTracked(file, goal, revision, mode).result();
+  }
+
+  public AnalysisRuns.Latest latest(Long media, String goal, AnalysisMode mode) {
+    return runs.latest(
+        AnalysisTaskKeys.active(
+            AnalysisTaskKeys.mediaScope(media), AnalysisTaskKeys.goalDigest(goal, mode)));
+  }
+
+  public record Submission(SubmissionResult result, String runId) {}
+
+  public Submission submitTracked(
+      MediaFile file, String goal, AgentFeedback revision, AnalysisMode mode) {
+    return schedule(file, goal, revision, mode, false);
+  }
+
+  public Submission refresh(MediaFile file, String goal, AnalysisMode mode) {
+    return schedule(file, goal, null, mode, true);
+  }
+
+  private Submission schedule(
+      MediaFile file, String goal, AgentFeedback revision, AnalysisMode mode, boolean refresh) {
     var resolved = mode == null ? AnalysisMode.GENERAL : mode;
     Long id = file.getId();
     String key =
@@ -57,23 +79,29 @@ public class AnalysisDispatchService {
     var msg =
         new AnalysisTaskMsg(
             id,
-            revision == null ? AnalysisTaskMsg.START_ANALYSIS : AnalysisTaskMsg.REVISE_ANALYSIS,
-            revision == null ? contentHash(id) : "media-" + id,
+            revision == null && !refresh
+                ? AnalysisTaskMsg.START_ANALYSIS
+                : AnalysisTaskMsg.REVISE_ANALYSIS,
+            revision == null && !refresh ? contentHash(id) : "media-" + id,
             goal,
             resolved.name());
     try {
-      if (isActive(id, goal, resolved)) return SubmissionResult.DUPLICATE;
-      if (!tryAcquireQuota(file.getUserId())) return SubmissionResult.RATE_LIMITED;
+      if (isActive(id, goal, resolved)) return new Submission(SubmissionResult.DUPLICATE, null);
+      if (!tryAcquireQuota(file.getUserId()))
+        return new Submission(SubmissionResult.RATE_LIMITED, null);
       runs.create(
           key,
           msg,
           () -> {
+            if (refresh)
+              checkpoints.stageRevision(
+                  id, goal, resolved, checkpoints.loadPlan(id, goal, resolved));
             if (revision != null) aiService.stageRevision(revision, resolved);
             checkpoints.saveStage(id, goal, resolved, TaskStage.QUEUED);
           },
           null);
     } catch (org.springframework.dao.DuplicateKeyException duplicate) {
-      return SubmissionResult.DUPLICATE;
+      return new Submission(SubmissionResult.DUPLICATE, null);
     } catch (RuntimeException e) {
       log.error("analysis_dispatch_failed mediaId={}", id, e);
       try {
@@ -83,11 +111,13 @@ public class AnalysisDispatchService {
       }
       publishStatus(
           id, goal, resolved, TaskStatus.State.FAILED, "分析任务提交失败，请稍后重试", TaskStage.DISPATCH_FAILED);
-      return SubmissionResult.FAILED;
+      return new Submission(SubmissionResult.FAILED, null);
     }
-    publishStatus(id, goal, resolved, TaskStatus.State.QUEUED, "任务已进入异步分析队列", TaskStage.QUEUED);
+    try (var scope = RunContext.bind(msg, 0)) {
+      publishStatus(id, goal, resolved, TaskStatus.State.QUEUED, "任务已进入异步分析队列", TaskStage.QUEUED);
+    }
     runs.dispatch(msg);
-    return SubmissionResult.ACCEPTED;
+    return new Submission(SubmissionResult.ACCEPTED, msg.getRunId());
   }
 
   private void publishStatus(

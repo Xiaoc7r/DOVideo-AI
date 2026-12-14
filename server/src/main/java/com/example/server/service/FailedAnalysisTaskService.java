@@ -111,8 +111,10 @@ public class FailedAnalysisTaskService {
     } catch (org.springframework.dao.DuplicateKeyException duplicate) {
       throw new IllegalArgumentException("相同任务正在处理中");
     }
-    publishReplayStatus(
-        task, mode, TaskStatus.State.QUEUED, TaskStage.MANUAL_REPLAY, "失败任务正在由管理员重新入队");
+    try (var scope = RunContext.bind(message, 0)) {
+      publishReplayStatus(
+          task, mode, TaskStatus.State.QUEUED, TaskStage.MANUAL_REPLAY, "失败任务正在由管理员重新入队");
+    }
     runs.dispatch(message);
   }
 
@@ -165,10 +167,13 @@ public class FailedAnalysisTaskService {
       Throwable failure,
       boolean onlyUnclaimed,
       Runnable stage) {
-    if (message.getRunId() != null && !runs.removeFailed(message.getRunId(), onlyUnclaimed))
-      return false;
-    record(message, attempts, failure);
-    stage.run();
-    return true;
+    return runs.fail(
+        message,
+        attempts,
+        onlyUnclaimed,
+        () -> {
+          record(message, attempts, failure);
+          stage.run();
+        });
   }
 }

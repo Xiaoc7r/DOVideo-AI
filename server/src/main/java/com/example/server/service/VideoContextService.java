@@ -2,6 +2,7 @@ package com.example.server.service;
 
 import com.example.server.dto.TranscriptSegment;
 import com.example.server.dto.VideoContext;
+import com.example.server.dto.VideoContext.Branch;
 import com.example.server.utils.MediaProcessRunner;
 import com.example.server.utils.MinioUtils;
 import com.example.server.utils.OcrUtils;
@@ -79,6 +80,12 @@ public class VideoContextService {
   }
 
   public VideoContext build(String videoPath, String userGoal, String traceId) {
+    return recover(videoPath, userGoal, traceId, null);
+  }
+
+  public VideoContext recover(
+      String videoPath, String userGoal, String traceId, VideoContext previous) {
+    var missedFrames = new java.util.concurrent.CopyOnWriteArrayList<Long>();
     String readableVideoPath = minioUtils.readableSource(videoPath);
     Path workDir =
         Path.of(System.getProperty("java.io.tmpdir"), "video-context-" + UUID.randomUUID());
@@ -87,7 +94,10 @@ public class VideoContextService {
     boolean cleanupWorkDir = true;
     MediaWorkspaceBudget.Lease lease = null;
     try {
-      long durationMs = processes.probe(readableVideoPath).durationMs();
+      var metadata = processes.probe(readableVideoPath);
+      long durationMs = metadata.durationMs();
+      boolean reuseAudio = previous != null && !previous.coverage().asr().missing();
+      boolean reuseFrames = previous != null && !previous.coverage().ocr().missing();
       lease =
           workspace.acquire(durationMs, Files.getFileStore(workDir.getParent()).getUsableSpace());
       int frameLimit = lease.frames();
@@ -106,24 +116,38 @@ public class VideoContextService {
               asrExecutor,
               branchesFinished,
               () ->
-                  transcriptionService.transcribe(
-                      readableVideoPath, workDir.resolve("audio"), traceId));
+                  !metadata.hasAudio()
+                      ? List.of()
+                      : reuseAudio
+                          ? previous.segments().stream()
+                              .filter(s -> !s.transcript().isBlank())
+                              .map(
+                                  s ->
+                                      new TranscriptSegment(s.startMs(), s.endMs(), s.transcript()))
+                              .toList()
+                          : transcriptionService.transcribe(
+                              readableVideoPath, workDir.resolve("audio"), traceId));
       Future<BranchResult<FramePart>> frameFuture =
           submitBranch(
               ocrExecutor,
               branchesFinished,
               () ->
-                  extractKeyFrames(
-                      readableVideoPath,
-                      workDir.resolve("frames"),
-                      traceId,
-                      uploadedEvidenceFrames,
-                      durationMs,
-                      frameLimit));
+                  reuseFrames
+                      ? retainedFrames(previous)
+                      : extractKeyFrames(
+                          missedFrames,
+                          readableVideoPath,
+                          workDir.resolve("frames"),
+                          traceId,
+                          uploadedEvidenceFrames,
+                          durationMs,
+                          frameLimit));
       try {
         BranchResult<TranscriptSegment> transcriptResult = awaitBranch(transcriptFuture, deadline);
         BranchResult<FramePart> frameResult = awaitBranch(frameFuture, deadline);
         return finishContext(
+            metadata.hasAudio(),
+            missedFrames,
             videoPath,
             userGoal,
             traceId,
@@ -196,7 +220,23 @@ public class VideoContextService {
             });
   }
 
+  private List<FramePart> retainedFrames(VideoContext previous) {
+    var out = new ArrayList<FramePart>();
+    for (var s : previous.segments()) {
+      for (int i = 0; i < s.ocrTexts().size(); i++) {
+        String path =
+            i < s.evidenceFrames().size()
+                ? s.evidenceFrames().get(i)
+                : "#timestampMs=" + s.startMs();
+        out.add(new FramePart(s.startMs(), s.ocrTexts().get(i), path));
+      }
+    }
+    return out;
+  }
+
   private VideoContext finishContext(
+      boolean hasAudio,
+      List<Long> missedFrames,
       String videoPath,
       String userGoal,
       String traceId,
@@ -204,8 +244,12 @@ public class VideoContextService {
       BranchResult<FramePart> frameResult,
       List<String> uploadedEvidenceFrames,
       long durationMs) {
+    List<Long> missing = List.of();
     if (transcriptResult.error()
-        instanceof SegmentedTranscriptionService.IncompleteTranscript partial) throw partial;
+        instanceof SegmentedTranscriptionService.IncompleteTranscript partial) {
+      missing = partial.missing();
+      transcriptResult = BranchResult.success(partial.recognized());
+    }
     if (transcriptResult.failed() && frameResult.failed()) {
       IllegalStateException failure =
           new IllegalStateException("ASR 和 OCR 分支均失败", transcriptResult.error());
@@ -226,7 +270,22 @@ public class VideoContextService {
         merge(transcriptResult.items(), frameResult.items(), durationMs);
     if (segments.stream().noneMatch(s -> !s.transcript().isBlank() || !s.ocrTexts().isEmpty()))
       throw new IllegalStateException("视频未解析出有效语音或画面文字");
-    return new VideoContext(videoPath, userGoal, segments);
+    var asr =
+        !hasAudio
+            ? Branch.NO_STREAM
+            : !missing.isEmpty()
+                ? Branch.PARTIAL
+                : transcriptResult.error() instanceof IllegalArgumentException
+                    ? Branch.REJECTED
+                    : transcriptResult.failed() ? Branch.RETRYABLE : Branch.COMPLETE;
+    var ocr =
+        frameResult.failed()
+            ? Branch.RETRYABLE
+            : missedFrames.isEmpty() ? Branch.COMPLETE : Branch.PARTIAL;
+    var coverage =
+        new VideoContext.Coverage(asr, ocr, missing, missedFrames, UUID.randomUUID().toString());
+    if (coverage.degraded()) OperationCounter.DEGRADED_CONTEXTS.increment();
+    return new VideoContext(videoPath, userGoal, segments, coverage);
   }
 
   private <T> Future<BranchResult<T>> submitBranch(
@@ -300,6 +359,7 @@ public class VideoContextService {
   }
 
   private List<FramePart> extractKeyFrames(
+      List<Long> missedFrames,
       String videoPath,
       Path frameDir,
       String traceId,
@@ -361,6 +421,7 @@ public class VideoContextService {
         ocrText = ocrUtils.recognize(frameFiles.get(i).toFile());
         if (!ocrText.isBlank()) previousHash = imageHash;
       } catch (RuntimeException e) {
+        missedFrames.add(timestampMs);
         failedFrames++;
         telemetry.increment(traceId, "ocrFrameFailures", 1);
         log.warn(

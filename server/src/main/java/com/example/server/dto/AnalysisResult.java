@@ -33,6 +33,10 @@ public record AnalysisResult(
    * 为该段落的要点列表。
    */
   public record Section(String key, String title, List<String> items) {
+    public boolean creative() {
+      return java.util.Set.of("titles", "intro", "script").contains(key);
+    }
+
     public Section {
       key = key == null ? "" : key.trim();
       title = title == null ? "" : title.trim();
@@ -43,7 +47,7 @@ public record AnalysisResult(
   public String toMarkdown() {
     StringBuilder result = new StringBuilder("## ").append(title).append("\n\n## 核心结论\n");
     conclusions.forEach(item -> result.append("- ").append(item).append('\n'));
-    result.append("\n## 视频证据\n");
+    result.append("\n## 视频证据\n\n时间戳用于定位证据所在片段，语音按分钟分段。\n");
     evidence.forEach(
         item ->
             result
@@ -59,7 +63,11 @@ public record AnalysisResult(
     suggestions.forEach(item -> result.append("- ").append(item).append('\n'));
     // 模式化段落追加在通用结构之后;GENERAL 无 sections,此循环不产生任何输出。
     for (Section section : sections) {
-      result.append("\n## ").append(section.title()).append('\n');
+      result
+          .append("\n## ")
+          .append(section.title())
+          .append(section.creative() ? "（创作建议，需复核）" : "")
+          .append('\n');
       section.items().forEach(item -> result.append("- ").append(item).append('\n'));
     }
     return result.toString();
@@ -68,5 +76,19 @@ public record AnalysisResult(
   private static String formatTime(long timestampMs) {
     long seconds = timestampMs / 1000;
     return String.format("%02d:%02d", seconds / 60, seconds % 60);
+  }
+
+  /**
+   * Every distinct factual item needs its own evidence binding. Creative copy is explicitly
+   * labeled.
+   */
+  public List<String> facts() {
+    return java.util.stream.Stream.concat(
+            conclusions.stream(),
+            sections.stream()
+                .filter(section -> !section.creative())
+                .flatMap(section -> section.items().stream()))
+        .distinct()
+        .toList();
   }
 }

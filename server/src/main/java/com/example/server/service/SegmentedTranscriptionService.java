@@ -222,6 +222,10 @@ public class SegmentedTranscriptionService {
               .collect(java.util.stream.Collectors.joining("\n"));
     }
 
+    List<TranscriptSegment> recognized() {
+      return recognized;
+    }
+
     public List<Long> missing() {
       return missing;
     }

@@ -16,7 +16,8 @@ public record TaskEvent(
   }
 
   public static TaskEvent of(TaskStatus status, TaskStage stage) {
-    return new TaskEvent(status.state(), status.result(), status.message(), stage);
+    return new TaskEvent(
+        status.state(), status.result(), status.message(), stage, status.runId(), 0);
   }
 
   public boolean terminal() {

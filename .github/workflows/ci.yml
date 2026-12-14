@@ -16,6 +16,9 @@ jobs:
         working-directory: .
         run: |
           bash -n scripts/dev-up.sh
+          bash -n scripts/stack-test.sh
+          python3 scripts/evaluate-claims.py
+          python3 scripts/test_evaluate_claims.py
           docker compose --env-file .env.example config --quiet
           docker compose --env-file .env.example --profile vector config --quiet
       - uses: actions/setup-java@v4
@@ -23,6 +26,10 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+          cache-dependency-path: |
+            server/pom.xml
+            server/.mvn/wrapper/maven-wrapper.properties
+            scripts/ci-maven.sh
       - name: Verify Java and business coverage
         run: |
           bash ../scripts/ci-maven.sh -B org.jacoco:jacoco-maven-plugin:0.8.13:prepare-agent verify org.jacoco:jacoco-maven-plugin:0.8.13:report
@@ -56,7 +63,7 @@ jobs:
           cache: maven
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: |
-          bash ../scripts/ci-maven.sh -B test -Dtest=InfrastructureSmokeTest
+          bash ../scripts/ci-maven.sh -B test -Dtest=InfrastructureSmokeTest,ContextRecoveryTest
         working-directory: server
         env:
           DOVIDEO_IT_PORT: ${{ job.services.mysql.ports[3306] }}
@@ -73,6 +80,10 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+          cache-dependency-path: |
+            server/pom.xml
+            server/.mvn/wrapper/maven-wrapper.properties
+            scripts/stack-test.sh
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

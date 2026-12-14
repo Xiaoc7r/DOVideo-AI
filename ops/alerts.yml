@@ -24,3 +24,28 @@ groups:
         expr: increase(dovideo_media_rejections_total[10m]) + increase(dovideo_budget_rejections_total[10m]) >= 5
         labels: { severity: warning }
         annotations: { summary: "检查视频工作目录可用空间和模型预算" }
+      - alert: DOVideoOrphanData
+        expr: dovideo_orphan_checkpoints > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "发现无媒体归属且没有清理任务的检查点" }
+      - alert: DOVideoAuditStale
+        expr: time() - dovideo_last_audit_seconds > 2100
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "残留数据检查已超时" }
+      - alert: DOVideoRecoveryBlocked
+        expr: dovideo_expired_leases > 0 or dovideo_overdue_artifacts > 0 or dovideo_cleanup_retries > 0 or dovideo_stalled_imports > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "检查执行租约、导入任务与远程清理积压" }
+      - alert: DOVideoIncompleteEvidence
+        expr: increase(dovideo_degraded_contexts_total[10m]) >= 3
+        for: 1m
+        labels: { severity: warning }
+        annotations: { summary: "视频证据连续降级，请检查 ASR 与 OCR" }
+      - alert: DOVideoStaleEvents
+        expr: increase(dovideo_stale_events_total[10m]) >= 5
+        for: 1m
+        labels: { severity: warning }
+        annotations: { summary: "旧运行事件频繁到达，请核对消息顺序" }

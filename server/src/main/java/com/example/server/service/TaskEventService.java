@@ -43,16 +43,13 @@ public class TaskEventService implements MessageListener {
     this.runs = runs;
   }
 
-  private String runId(Long id, String type, String goal, AnalysisMode mode) {
+  private String subscribedRun(Long id, String type, String goal, AnalysisMode mode) {
     if (runs == null || !ANALYSIS.equals(type)) return null;
-    try {
-      return runs.currentId(
-          AnalysisTaskKeys.active(
-              AnalysisTaskKeys.mediaScope(id), AnalysisTaskKeys.goalDigest(goal, mode)));
-    } catch (RuntimeException e) {
-      log.debug("event_run_lookup_failed id={}", id);
-      return null;
-    }
+    var latest =
+        runs.latest(
+            AnalysisTaskKeys.active(
+                AnalysisTaskKeys.mediaScope(id), AnalysisTaskKeys.goalDigest(goal, mode)));
+    return latest == null ? null : latest.id();
   }
 
   private long nextSequence(String key) {
@@ -91,7 +88,7 @@ public class TaskEventService implements MessageListener {
       Long mediaId, String type, String goal, AnalysisMode mode, Supplier<TaskEvent> initialEvent) {
     String key = key(mediaId, type, goal, mode);
     SseEmitter emitter = new SseEmitter(STREAM_TIMEOUT_MS);
-    Subscription subscription = new Subscription(emitter);
+    Subscription subscription = new Subscription(emitter, subscribedRun(mediaId, type, goal, mode));
     emitter.onCompletion(() -> remove(key, subscription));
     emitter.onTimeout(() -> remove(key, subscription));
     emitter.onError(error -> remove(key, subscription));
@@ -107,8 +104,11 @@ public class TaskEventService implements MessageListener {
         });
     try {
       long seq = nextSequence(key);
-      String run = runId(mediaId, type, goal, mode);
-      send(key, subscription, initialEvent.get().versioned(run, seq), true);
+      var initial = initialEvent.get();
+      if (!java.util.Objects.equals(initial.runId(), subscription.runId))
+        throw new com.example.server.exception.BusinessException(
+            com.example.server.common.ErrorCode.CONFLICT, "分析任务已变更，请重新加载");
+      send(key, subscription, initial.versioned(subscription.runId, seq), true);
     } catch (RuntimeException error) {
       remove(key, subscription);
       emitter.completeWithError(error);
@@ -124,10 +124,7 @@ public class TaskEventService implements MessageListener {
   public void publishAnalysis(
       Long mediaId, String goal, AnalysisMode mode, TaskStatus status, TaskStage stage) {
     String k = key(mediaId, ANALYSIS, goal, mode);
-    publish(
-        k,
-        TaskEvent.of(status, stage)
-            .versioned(runId(mediaId, ANALYSIS, goal, mode), nextSequence(k)));
+    publish(k, TaskEvent.of(status, stage).versioned(RunContext.idOrNull(), nextSequence(k)));
   }
 
   public void publishTranscription(Long mediaId, TaskStatus status, TaskStage stage) {
@@ -171,6 +168,10 @@ public class TaskEventService implements MessageListener {
     if (emitters == null) return;
     emitters.forEach(
         subscription -> {
+          if (!java.util.Objects.equals(subscription.runId, event.runId())) {
+            OperationCounter.STALE_EVENTS.increment();
+            return;
+          }
           subscription.received = true;
           subscription.pending.accumulateAndGet(
               event,
@@ -269,7 +270,10 @@ public class TaskEventService implements MessageListener {
         new java.util.concurrent.atomic.AtomicReference<>();
     private boolean closed;
 
-    private Subscription(SseEmitter emitter) {
+    private final String runId;
+
+    private Subscription(SseEmitter emitter, String runId) {
+      this.runId = runId;
       this.emitter = emitter;
     }
   }

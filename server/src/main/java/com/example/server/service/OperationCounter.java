@@ -4,6 +4,9 @@ import java.util.Locale;
 import java.util.concurrent.atomic.LongAdder;
 
 public enum OperationCounter {
+  DEGRADED_CONTEXTS,
+  CONTEXT_REPAIRS,
+  STALE_EVENTS,
   DISPATCH_ERRORS,
   RETRIES,
   DEAD_COPY_ERRORS,

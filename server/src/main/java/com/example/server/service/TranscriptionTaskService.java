@@ -48,7 +48,10 @@ public class TranscriptionTaskService {
 
   public boolean queue(Long mediaId) {
     try {
-      db.update("INSERT INTO transcription_jobs(media_id) VALUES(?)", mediaId);
+      if (db.update(
+              "INSERT INTO transcription_jobs(media_id) SELECT id FROM media_files WHERE id=? FOR SHARE",
+              mediaId)
+          != 1) throw new java.util.NoSuchElementException("媒体已删除");
     } catch (org.springframework.dao.DuplicateKeyException duplicate) {
       return false;
     }

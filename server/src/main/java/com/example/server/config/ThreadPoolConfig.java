@@ -39,7 +39,8 @@ public class ThreadPoolConfig {
   private ThreadPoolTaskExecutor executor(
       String prefix, int coreSize, int maxSize, int queueCapacity) {
     ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-    executor.setTaskDecorator(TraceScope::wrap);
+    executor.setTaskDecorator(
+        task -> com.example.server.service.RunContext.wrap(TraceScope.wrap(task)));
     executor.setCorePoolSize(coreSize);
     executor.setMaxPoolSize(maxSize);
     executor.setQueueCapacity(queueCapacity);

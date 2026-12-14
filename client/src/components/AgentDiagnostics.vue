@@ -22,6 +22,12 @@
       }}</span
     >
 
+    <span v-if="evaluation.supersededContext" role="status">媒体证据已更新，建议重新分析</span>
+    <span v-if="evaluation.coverage"
+      >语音 {{ branchLabel(evaluation.coverage.asr) }} · 画面
+      {{ branchLabel(evaluation.coverage.ocr) }}</span
+    >
+    <span v-if="evaluation.factualItemCount">核对 {{ evaluation.factualItemCount }} 条事实</span>
     <span v-if="evaluation.semanticStatus" role="status">{{
       status[evaluation.semanticStatus] || '语义待核验'
     }}</span>
@@ -36,9 +42,17 @@ defineProps({
   traceStages: { type: Array, required: true },
   evaluation: Object,
 })
+const branchLabel = (key) =>
+  ({
+    COMPLETE: '完成',
+    NO_STREAM: '无对应流',
+    RETRYABLE: '可重试',
+    PARTIAL: '部分缺失',
+    REJECTED: '服务拒绝',
+  })[key] || '待确认'
 const status = {
   MODEL_REVIEWED: '非逐字结论已由模型核对，建议复核',
-  DIRECT_QUOTE: '结论均为直接引文',
+  DIRECT_QUOTE: '事实条目均匹配原句，语义需复核',
   CONTRADICTED: '结论与引文有冲突',
   MISSING: '结论缺少引文',
   UNVERIFIED: '存在非逐字结论，请核验',

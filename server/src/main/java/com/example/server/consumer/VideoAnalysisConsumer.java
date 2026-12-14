@@ -11,6 +11,7 @@ import com.example.server.service.AgentLoopService;
 import com.example.server.service.AiService;
 import com.example.server.service.FailedAnalysisTaskService;
 import com.example.server.service.MediaService;
+import com.example.server.service.RunContext;
 import com.example.server.service.TaskEventService;
 import com.example.server.utils.AnalysisTaskKeys;
 import java.time.Duration;
@@ -134,6 +135,8 @@ public class VideoAnalysisConsumer
     boolean contentAcquired = false;
     boolean retainRun = false;
     long attempt = 0;
+    Runnable stopHeartbeat = null;
+    RunContext.Scope delivery = null;
     try {
       acquired = lock.tryLock();
       if (!acquired) {
@@ -143,6 +146,8 @@ public class VideoAnalysisConsumer
       if (msg.getRunId() != null) {
         attempt = runs.begin(activeKey, msg.getRunId());
         if (attempt == 0) return;
+        delivery = RunContext.bind(msg, (int) attempt);
+        stopHeartbeat = runs.heartbeat(msg.getRunId(), (int) attempt);
       } else {
         if (runs.active(activeKey)) return;
         Long count = redisTemplate.opsForValue().increment(attemptsKey);
@@ -247,7 +252,7 @@ public class VideoAnalysisConsumer
           mediaId,
           msg.getUserGoal(),
           mode,
-          TaskStatus.of(TaskStatus.State.FAILED, e.getMessage()),
+          failureStatus(msg, mode, e.getMessage()),
           TaskStage.BUDGET_EXHAUSTED);
       log.warn("video_analysis_budget_exhausted mediaId={} reason={}", mediaId, e.getMessage());
       return;
@@ -293,7 +298,7 @@ public class VideoAnalysisConsumer
               mediaId,
               msg.getUserGoal(),
               mode,
-              TaskStatus.of(TaskStatus.State.FAILED, "分析失败，已进入人工处理队列"),
+              failureStatus(msg, mode, "分析失败，已进入人工处理队列"),
               TaskStage.DEAD_LETTERED);
           log.error(
               "video_analysis_dead_lettered mediaId={} attempts={} permanent={}",
@@ -315,6 +320,9 @@ public class VideoAnalysisConsumer
     } finally {
       if (acquired) {
         try {
+          if (stopHeartbeat != null) stopHeartbeat.run();
+          if (retainRun && attempt > 0 && msg.getRunId() != null)
+            runs.release(msg.getRunId(), (int) attempt);
           if (!retainRun && attempt > 0) {
             if (msg.getRunId() != null) runs.finish(msg.getRunId());
             else redisTemplate.delete(java.util.List.of(activeKey, attemptsKey));
@@ -325,6 +333,7 @@ public class VideoAnalysisConsumer
           log.warn("video_analysis_active_cleanup_failed mediaId={}", mediaId, cleanupError);
         } finally {
           try {
+            if (delivery != null) delivery.close();
             if (contentAcquired && contentLock.isHeldByCurrentThread()) contentLock.unlock();
           } finally {
             if (lock.isHeldByCurrentThread()) lock.unlock();
@@ -469,5 +478,11 @@ public class VideoAnalysisConsumer
     } catch (RuntimeException e) {
       log.warn("analysis_stage_checkpoint_failed mediaId={} stage={}", mediaId, stage, e);
     }
+  }
+
+  private TaskStatus failureStatus(AnalysisTaskMsg msg, AnalysisMode mode, String reason) {
+    return msg.isRevision()
+        ? checkpointService.revisionFailure(msg.getMediaId(), msg.getUserGoal(), mode, reason)
+        : TaskStatus.of(TaskStatus.State.FAILED, reason);
   }
 }

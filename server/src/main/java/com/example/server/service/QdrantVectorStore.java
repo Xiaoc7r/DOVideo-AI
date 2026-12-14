@@ -22,6 +22,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class QdrantVectorStore {
+  private final ArtifactWrites writes;
 
   private static final Logger log = LoggerFactory.getLogger(QdrantVectorStore.class);
   private static final MediaType JSON_MEDIA_TYPE =
@@ -39,10 +40,12 @@ public class QdrantVectorStore {
           .build();
 
   public QdrantVectorStore(
+      ArtifactWrites writes,
       @Value("${vector.qdrant.enabled:true}") boolean enabled,
       @Value("${vector.qdrant.url:http://localhost:6333}") String baseUrl,
       @Value("${vector.qdrant.api-key:}") String apiKey,
       @Value("${vector.qdrant.collection:video_chunks}") String collection) {
+    this.writes = writes;
     if (!collection.matches("[A-Za-z0-9_-]{1,128}")) {
       throw new IllegalArgumentException("Qdrant collection name is invalid");
     }
@@ -57,6 +60,7 @@ public class QdrantVectorStore {
     List<VideoChunk> vectorized =
         chunks.stream().filter(chunk -> !chunk.embedding().isEmpty()).toList();
     if (vectorized.isEmpty()) return 0;
+    String ticket = writes.reserve(mediaId, null);
     try {
       ensureCollection(vectorized.get(0).embedding().size());
       JSONArray points = new JSONArray();
@@ -78,6 +82,7 @@ public class QdrantVectorStore {
           new Request.Builder()
               .url(baseUrl + "/collections/" + collection + "/points?wait=true")
               .put(RequestBody.create(body.toString(), JSON_MEDIA_TYPE)));
+      writes.settled(ticket);
       return points.size();
     } catch (RuntimeException e) {
       collectionReady.set(false);
@@ -192,6 +197,8 @@ public class QdrantVectorStore {
   private String execute(Request.Builder request) {
     try (Response response = client.newCall(withApiKey(request).build()).execute()) {
       String body = response.body() == null ? "" : response.body().string();
+      if (response.code() == 404
+          && response.request().url().encodedPath().endsWith("/points/delete")) return body;
       if (!response.isSuccessful()) {
         throw new IllegalStateException("Qdrant API failed: " + response.code() + " " + body);
       }

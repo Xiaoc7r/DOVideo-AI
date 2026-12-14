@@ -83,7 +83,9 @@ class InfrastructureSmokeTest {
             + "/dovideo_ci?allowPublicKeyRetrieval=true&useSSL=false";
     var ds =
         new DriverManagerDataSource(
-            url, "root", System.getenv().getOrDefault("DOVIDEO_IT_PASSWORD", ""));
+            url,
+            System.getenv().getOrDefault("DOVIDEO_IT_USER", "root"),
+            System.getenv().getOrDefault("DOVIDEO_IT_PASSWORD", ""));
     var db = new JdbcTemplate(ds);
     assertEquals(
         0,
@@ -160,6 +162,7 @@ class InfrastructureSmokeTest {
         s -> assertTrue(failures.recordAndFinish(msg, 1, fault, false, () -> {})));
     assertFalse(runs.active("test"));
     assertFalse(failures.recordAndFinish(msg, 1, fault, false, () -> fail("duplicate")));
+    new AnalysisLifecycleScenarios().exercise(ds);
     db.execute(
         "ALTER TABLE media_files DROP INDEX idx_media_content_hash,DROP COLUMN content_hash");
     db.execute("ALTER TABLE failed_analysis_tasks DROP COLUMN mode");

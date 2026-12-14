@@ -1,6 +1,13 @@
 package com.example.server.dto;
 
-public record TaskStatus(State state, String result, String message) {
+public record TaskStatus(State state, String result, String message, String runId) {
+  public TaskStatus(State state, String result, String message) {
+    this(state, result, message, null);
+  }
+
+  public TaskStatus withRun(String id) {
+    return new TaskStatus(state, result, message, id);
+  }
 
   public enum State {
     NOT_STARTED,
@@ -20,6 +27,8 @@ public record TaskStatus(State state, String result, String message) {
 
   public static TaskStatus completed(AgentState agentState) {
     String markdown = agentState.result().toMarkdown();
+    if (agentState.degraded())
+      markdown = "> **分析范围提示** " + agentState.coverage().warning() + "\n\n" + markdown;
     if (agentState.critique() != null && agentState.critique().passed()) {
       return completed(markdown);
     }

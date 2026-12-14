@@ -41,6 +41,22 @@ public class MetricsController {
               gauge(output, "oldest_run_seconds", rs.getLong(2));
               gauge(output, "unresolved_failures", rs.getLong(3));
             });
+    db.query(
+        """
+     SELECT (SELECT COUNT(*) FROM analysis_runs WHERE lease_until<=NOW(3)),
+     (SELECT COUNT(*) FROM artifact_writes WHERE due<=NOW(3)),
+     (SELECT COUNT(*) FROM link_imports WHERE state='QUEUED' AND created<NOW(3)-INTERVAL 35 MINUTE),
+     (SELECT COUNT(*) FROM media_cleanup WHERE attempts>=3)
+    """,
+        (org.springframework.jdbc.core.RowCallbackHandler)
+            rs -> {
+              gauge(output, "expired_leases", rs.getLong(1));
+              gauge(output, "overdue_artifacts", rs.getLong(2));
+              gauge(output, "stalled_imports", rs.getLong(3));
+              gauge(output, "cleanup_retries", rs.getLong(4));
+            });
+    if (orphanCount >= 0) gauge(output, "orphan_checkpoints", orphanCount);
+    gauge(output, "last_audit_seconds", lastAudit);
     return ResponseEntity.ok().header("Cache-Control", "no-store").body(output.toString());
   }
 
@@ -52,5 +68,22 @@ public class MetricsController {
         .append(' ')
         .append(value)
         .append('\n');
+  }
+
+  private volatile long orphanCount = -1;
+  private volatile long lastAudit;
+
+  // Do not rescan the checkpoint table for every scrape.
+  @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 900000)
+  public void audit() {
+    orphanCount =
+        db.queryForObject(
+            """
+       SELECT /*+ MAX_EXECUTION_TIME(5000) */ COUNT(*) FROM agent_checkpoints c
+       LEFT JOIN media_files m ON m.id=c.media_id LEFT JOIN media_cleanup q ON q.media_id=c.media_id
+       WHERE m.id IS NULL AND q.media_id IS NULL
+       """,
+            Long.class);
+    lastAudit = java.time.Instant.now().getEpochSecond();
   }
 }

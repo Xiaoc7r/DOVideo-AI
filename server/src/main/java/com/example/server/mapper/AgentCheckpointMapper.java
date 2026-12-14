@@ -39,4 +39,19 @@ public interface AgentCheckpointMapper {
 
   @Delete("DELETE FROM agent_checkpoints WHERE media_id = #{mediaId}")
   void deleteByMediaId(@Param("mediaId") Long mediaId);
+
+  @Select("SELECT id FROM media_files WHERE id=#{id} FOR SHARE")
+  Long lockMedia(@Param("id") Long id);
+
+  @Select(
+      "SELECT run_id FROM analysis_runs WHERE run_id=#{id} AND media_id=#{media} AND attempts=#{attempt} AND lease_until>NOW(3) FOR SHARE")
+  String lockDelivery(
+      @Param("media") Long media, @Param("id") String id, @Param("attempt") int attempt);
+
+  @Insert(
+      """
+     INSERT INTO artifact_writes(id,media_id,path,due)
+     VALUES (UUID(),#{media},#{path},NOW(3))
+     """)
+  void retireFrame(@Param("media") Long media, @Param("path") String path);
 }
