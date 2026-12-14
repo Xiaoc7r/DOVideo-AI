@@ -17,6 +17,9 @@ BASE = "http://127.0.0.1:9090"
 FACT = "项目会议决定延期发布"
 SEEN = set()
 DRAFTS = []
+PAUSE_ASR = threading.Event()
+STARTED_ASR = threading.Event()
+RESUME_ASR = threading.Event()
 
 
 def complete(request):
@@ -46,6 +49,9 @@ class Models(BaseHTTPRequestHandler):
         payload = self.rfile.read(int(self.headers["Content-Length"]))
         SEEN.add(self.path)
         if self.path == "/transcribe":
+            if PAUSE_ASR.is_set():
+                STARTED_ASR.set()
+                RESUME_ASR.wait(timeout=40)
             data = {"text": FACT}
         elif self.path == "/v1/embeddings":
             data = {"data": [{"index": 0, "embedding": [0.1, 0.8, 0.2]}]}
@@ -112,11 +118,11 @@ def docker(*args):
     return subprocess.run(["docker", "compose", *args], check=True, timeout=90)
 
 
-def runs():
+def runs(query="SELECT run_id FROM analysis_runs;"):
     result = subprocess.run(
         ["docker", "compose", "exec", "-T", "mysql", "sh", "-c",
          'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" -N -B "$MYSQL_DATABASE"'],
-        input="SELECT run_id FROM analysis_runs;", capture_output=True, text=True,
+        input=query, capture_output=True, text=True,
         check=True, timeout=15)
     return result.stdout.splitlines()
 
@@ -162,8 +168,11 @@ def exercise():
         docker("start", "rmqbroker")
     process = subprocess.Popen(command, stdout=log, stderr=log)
     wait_ready()
-    assert FACT in api("/analysis/analysis-events", **goal)["result"]
-    assert api("/analysis/analysis-status", **goal)["state"] == "COMPLETED"
+    event = api("/analysis/analysis-events", **goal)
+    assert FACT in event["result"] and event["runId"] == pending[0]
+    snapshot = api("/analysis/analysis-status", **goal)
+    assert snapshot["state"] == "COMPLETED" and snapshot["runId"] == pending[0]
+    assert int(runs("SELECT tokens FROM analysis_latest")[0]) > 0
     assert api("/analysis/agent-plan", **goal)["tasks"]
     assert DRAFTS == ["项目会议决定按期发布", FACT], DRAFTS
     evaluation = api("/analysis/agent-evaluation", **goal)
@@ -195,13 +204,50 @@ def exercise():
     api("/analysis/agent-feedback", "POST", feedback)
     assert api("/analysis/agent-feedback", id=media)
     api("/analysis/agent-revise", "POST", {**feedback, "correctedTasks": ["核对发布日期"]})
-    assert FACT in api("/analysis/analysis-events", **goal)["result"]
+    revision = api("/analysis/analysis-events", **goal)
+    assert FACT in revision["result"] and revision["runId"] != pending[0]
     assert FACT in api("/analysis/follow-up", "POST", {**goal, "question": "发布计划如何"})
     assert {"/transcribe", "/v1/embeddings", "/v1/chat/completions"} <= SEEN
     api("/media/delete", "DELETE", id=media)
     assert not api("/media/list")
+    for table in ("analysis_runs", "analysis_latest", "agent_checkpoints", "failed_analysis_tasks"):
+        assert runs(f"SELECT COUNT(*) FROM {table} WHERE media_id={int(media)}") == ["0"]
+    assert "dovideo_expired_leases" in scrape()
+    assert "dovideo_degraded_contexts_total" in scrape()
+    count = urllib.request.Request(os.environ["QDRANT_URL"] + "/collections/video_chunks/points/count",
+        headers={"api-key": os.environ["QDRANT_API_KEY"], "Content-Type": "application/json"},
+        data=json.dumps({"exact": True, "filter": {"must": [{"key": "mediaId", "match": {"value": media}}]}}).encode())
+    with urllib.request.urlopen(count, timeout=5) as response:
+        assert json.load(response)["result"]["count"] == 0
+    # Pause inference, delete the parent before the worker can save context, then let it finish.
+    subprocess.run(["ffmpeg", "-v", "error", "-i", "sample.mp4", "-metadata", "title=race",
+                    "-c", "copy", "race.mp4"], check=True)
+    late = api("/media/upload", "POST", file=Path("race.mp4").read_bytes())["id"]
+    playback = api("/media/playback", id=late)
+    with urllib.request.urlopen(playback, timeout=10) as response:
+        assert response.read(1)
+    PAUSE_ASR.set()
+    try:
+        api("/analysis/ai", "POST", id=late, goal="删除期间的分析")
+        assert STARTED_ASR.wait(timeout=40), "analysis did not start ASR"
+        api("/media/delete", "DELETE", id=late)
+    finally:
+        RESUME_ASR.set()
+    for _ in range(55):
+        if not runs("SELECT media_id FROM media_cleanup"):
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError("cleanup queue did not drain")
+    try:
+        urllib.request.urlopen(playback, timeout=5)
+        raise AssertionError("deleted object remains readable")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 404
+    for table in ("analysis_runs", "analysis_latest", "agent_checkpoints", "failed_analysis_tasks"):
+        assert runs(f"SELECT COUNT(*) FROM {table} WHERE media_id={int(late)}") == ["0"]
     api("/user/logout", "POST")
-    print("PASS: upload, broker outage, process restart, replay, false claim correction, SSE, vector search, revision, deletion")
+    print("PASS: upload, broker outage, process restart, replay, false claim correction, SSE, vector search, revision, in-flight deletion, MinIO and vector cleanup")
 
 
 if __name__ == "__main__":

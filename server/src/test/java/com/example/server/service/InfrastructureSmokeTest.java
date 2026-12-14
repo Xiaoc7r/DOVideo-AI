@@ -83,7 +83,9 @@ class InfrastructureSmokeTest {
             + "/dovideo_ci?allowPublicKeyRetrieval=true&useSSL=false";
     var ds =
         new DriverManagerDataSource(
-            url, "root", System.getenv().getOrDefault("DOVIDEO_IT_PASSWORD", ""));
+            url,
+            System.getenv().getOrDefault("DOVIDEO_IT_USER", "root"),
+            System.getenv().getOrDefault("DOVIDEO_IT_PASSWORD", ""));
     var db = new JdbcTemplate(ds);
     assertEquals(
         0,

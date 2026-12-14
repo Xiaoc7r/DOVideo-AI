@@ -35,3 +35,43 @@ tests:
       - eval_time: 10m
         alertname: DOVideoDeliveryErrors
         exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'dovideo_orphan_checkpoints{instance="worker"}'
+        values: '1+2x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: DOVideoOrphanData
+        exp_alerts:
+          - exp_labels: { instance: worker, severity: critical }
+            exp_annotations: { summary: "发现无媒体归属且没有清理任务的检查点" }
+  - interval: 1m
+    input_series:
+      - series: 'dovideo_expired_leases{instance="worker"}'
+        values: '1+2x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: DOVideoRecoveryBlocked
+        exp_alerts:
+          - exp_labels: { instance: worker, severity: warning }
+            exp_annotations: { summary: "检查执行租约、导入任务与远程清理积压" }
+  - interval: 1m
+    input_series:
+      - series: 'dovideo_degraded_contexts_total{instance="worker"}'
+        values: '1+2x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: DOVideoIncompleteEvidence
+        exp_alerts:
+          - exp_labels: { instance: worker, severity: warning }
+            exp_annotations: { summary: "视频证据连续降级，请检查 ASR 与 OCR" }
+  - interval: 1m
+    input_series:
+      - series: 'dovideo_stale_events_total{instance="worker"}'
+        values: '1+2x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: DOVideoStaleEvents
+        exp_alerts:
+          - exp_labels: { instance: worker, severity: warning }
+            exp_annotations: { summary: "旧运行事件频繁到达，请核对消息顺序" }
