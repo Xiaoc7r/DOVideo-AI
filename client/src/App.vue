@@ -361,7 +361,7 @@
                   </button>
                 </div>
               </div>
-              <div class="markdown-content" v-html="renderedMarkdown" @click="seekEvidence"></div>
+              <MarkdownContent :content="sidebar.content" @click="seekEvidence" />
               <details
                 v-if="sidebar.plan?.tasks?.length || traceStages.length"
                 class="agent-inspector"
@@ -495,6 +495,7 @@ import AuthDialog from './components/AuthDialog.vue'
 import { computed, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
 import { apiRequest, captureAuthSession, clearAuthToken, hasAuthToken, setAuthToken } from './api'
 import { DEMO_ITEM } from './demoData'
+import MarkdownContent from './components/MarkdownContent.vue'
 import { createTaskStreams } from './taskEvents'
 import { useAnalysisWorkspace } from './useAnalysisWorkspace'
 import MediaCard from './components/MediaCard.vue'
@@ -670,7 +671,6 @@ const {
   goalPresets,
   analysisModes,
   traceStages,
-  renderedMarkdown,
   transcribe,
   closeSidebar,
   openAgent,
