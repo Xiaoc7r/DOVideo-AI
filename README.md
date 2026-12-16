@@ -308,7 +308,12 @@ Java 使用 Google Java Format，网页与扩展使用 Prettier，CI 检查格�
 
 ## Star History
 
-[![Star History Chart](https://star-history.dera.page/svg?repos=Xiaoc7r/DOVideo-AI&type=Date)](https://star-history.dera.page/#Xiaoc7r/DOVideo-AI&Date)
+<a href="https://www.star-history.com/?repos=Xiaoc7r%2FDOVideo-AI&amp;type=date&amp;legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=xiaoc7r%2Fdovideo-ai&amp;type=date&amp;legend=top-left&amp;theme=dark">
+    <img alt="DOVideo-AI Star History" src="https://api.star-history.com/chart?repos=xiaoc7r%2Fdovideo-ai&amp;type=date&amp;legend=top-left">
+  </picture>
+</a>
 
 ## License
 
