@@ -96,7 +96,11 @@ async function apiRequest(path, options = {}) {
     response = await fetch(`${API_BASE}${path}`, {
       ...options,
       headers,
-      signal: options.signal ?? AbortSignal.timeout(path.includes('upload-url') ? 600000 : 30000),
+      signal:
+        options.signal ??
+        AbortSignal.timeout(
+          path.includes('upload-url') && !path.includes('/jobs') ? 600000 : 30000,
+        ),
     })
   } catch (error) {
     if (error?.name === 'AbortError') throw error
@@ -430,7 +434,13 @@ async function submitAnalysis() {
     const media =
       importedMedia?.url === url
         ? importedMedia
-        : await importVideo(requestJson, form, () => version === operationVersion)
+        : await importVideo(requestJson, form, () => version === operationVersion, {
+            onRetry: (count) => {
+              els.statusMessage.textContent = count
+                ? '导入进度暂不可用，正在第 ' + count + ' 次重连…'
+                : '正在导入视频…'
+            },
+          })
     if (version !== operationVersion) return
     const mediaId = media?.id
     if (!mediaId) throw new Error('后端未返回视频 ID，无法提交分析')

@@ -223,7 +223,15 @@ export function useVideoUpload({
     showMsg('已清除保留的上传进度，下次将从头开始')
   }
 
-  const { videoUrl, importingHost, handleUrlUpload, resetLinkImport } = useLinkImport({
+  const {
+    videoUrl,
+    importMessage,
+    handleUrlUpload,
+    resetLinkImport,
+    importPaused,
+    resumeImport,
+    stopTracking,
+  } = useLinkImport({
     currentUser,
     showMsg,
     openAuthModal,
@@ -254,7 +262,10 @@ export function useVideoUpload({
   }
   return {
     videoUrl,
-    importingHost,
+    importMessage,
+    importPaused,
+    resumeImport,
+    stopTracking,
     uploading,
     uploadProgress,
     resumeHint,

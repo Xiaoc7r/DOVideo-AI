@@ -134,3 +134,104 @@ test('login needs separate upload confirmation and only the current run can fini
   assert.equal(await page.locator('.cue-list button').count(), 1)
   assert.equal(requests.filter((p) => p === '/media/list').length, 1)
 })
+
+async function signIn(page) {
+  await page.goto(origin)
+  await page.locator('.auth-btn').click()
+  await page.locator('#auth-username').fill('reader')
+  await page.locator('#auth-password').fill('sample')
+  await page.locator('.auth-action button').click()
+  await page.locator('.logout-btn').waitFor()
+}
+
+test('refresh follows the import receipt without storing the submitted URL or issuing a second POST', async (t) => {
+  const calls = []
+  const { page } = await openPage(t, (route, url) => {
+    const ok = (data) => route.fulfill({ json: { code: 0, message: 'ok', data } })
+    switch (url.pathname) {
+      case '/user/login':
+        return ok({ token: 'fixture', userInfo: { id: 3, nickname: '用户' } })
+      case '/media/list':
+        return ok(
+          calls.includes('GET') ? [{ id: 1, filename: 'restored.webm', status: 'COMPLETED' }] : [],
+        )
+      case '/media/upload-url/jobs':
+        calls.push(route.request().method())
+        return ok({ state: 'QUEUED', id: 'import-1' })
+      case '/media/upload-url/jobs/import-1':
+        calls.push(route.request().method())
+        return ok({ state: 'COMPLETED', media: { id: 1 }, id: 'import-1' })
+      default:
+        return route.abort()
+    }
+  })
+  await signIn(page)
+  await page
+    .getByLabel('视频链接', { exact: true })
+    .fill('https://example.org/private?token=private-test')
+  await page.getByLabel('导入视频链接').click()
+  await page.waitForFunction(() => JSON.stringify(sessionStorage).includes('import-1'))
+  assert.ok(!(await page.evaluate(() => JSON.stringify(sessionStorage).includes('private-test'))))
+  await page.reload()
+  await page.locator('.media-row').filter({ hasText: 'restored.webm' }).waitFor()
+  assert.deepEqual(calls, ['POST', 'GET'])
+  assert.ok(!(await page.evaluate(() => JSON.stringify(sessionStorage).includes('import-1'))))
+  assert.equal(await page.locator('.analysis-panel').count(), 0)
+})
+
+test('changing media during classification keeps the first task alive and the second editor untouched', async (t) => {
+  const pending = Promise.withResolvers()
+  const submitted = []
+  const { page } = await openPage(t, async (route, url) => {
+    const ok = (data) => route.fulfill({ json: { code: 0, message: 'ok', data } })
+    switch (url.pathname) {
+      case '/user/login':
+        return ok({ token: 'fixture', userInfo: { id: 2, nickname: '用户' } })
+      case '/media/list':
+        return ok(
+          [1, 2].map((id) => ({ id, filename: 'course-' + id + '.webm', status: 'COMPLETED' })),
+        )
+      case '/media/playback':
+        return ok(origin + '/tree-lesson.webm')
+      case '/analysis/analysis-status':
+        return ok({ state: 'NOT_STARTED' })
+      case '/analysis/route':
+        await pending.promise
+        return ok({ mode: 'LEARNING' })
+      case '/analysis/ai':
+        submitted.push([url.searchParams.get('id'), url.searchParams.get('mode')])
+        return route.fulfill({
+          status: 202,
+          headers: { 'X-Analysis-Run': 'first' },
+          body: 'accepted',
+        })
+      case '/analysis/analysis-events':
+        return route.fulfill({
+          contentType: 'text/event-stream',
+          body: 'data: {"runId":"first","state":"COMPLETED","result":"First report"}\n\n',
+        })
+      default:
+        return route.abort()
+    }
+  })
+  try {
+    await signIn(page)
+    await page.locator('.ai-core').first().click()
+    await page.locator('.agent-mode-row button').filter({ hasText: '自动' }).click()
+    const routing = page.waitForRequest((r) => r.url().includes('/analysis/route'))
+    await page.locator('.agent-run-btn').click()
+    await routing
+    await page.keyboard.press('Escape')
+    await page.locator('.media-row').first().getByText('提交中').waitFor()
+    await page.locator('.ai-core').last().click()
+    const goal = page.locator('.agent-composer textarea')
+    await goal.fill('another question')
+    pending.resolve()
+    await page.locator('.notification-bar').filter({ hasText: 'course-1.webm' }).waitFor()
+    assert.deepEqual(submitted, [['1', 'LEARNING']])
+    assert.equal(await goal.inputValue(), 'another question')
+    assert.equal(await page.locator('.markdown-content').count(), 0)
+  } finally {
+    pending.resolve()
+  }
+})
