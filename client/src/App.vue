@@ -9,7 +9,7 @@
           >
           <div class="nav-controls">
             <span
-              v-if="isOffline || uploading || importingHost || activeTasks.length"
+              v-if="isOffline || uploading || importMessage || activeTasks.length"
               class="status-pill"
               role="status"
               >{{ systemStatusText }}</span
@@ -58,7 +58,10 @@
           <UploadPanel
             v-else
             v-model="videoUrl"
-            :importing-host="importingHost"
+            :import-message="importMessage"
+            :import-paused="importPaused"
+            @resume-import="resumeImport"
+            @stop-tracking="stopTracking"
             :uploading="uploading"
             :upload-progress="uploadProgress"
             :cancellable="!!uploadAbort"
@@ -231,7 +234,8 @@ const AnalysisPanel = defineAsyncComponent({
 })
 const deletingId = ref(null)
 const isOffline = ref(typeof navigator !== 'undefined' && navigator.onLine === false)
-const activeTasks = ref([])
+const streamingTasks = ref([])
+const activeTasks = computed(() => [...workspace.pendingTasks.value, ...streamingTasks.value])
 const currentUser = ref(null)
 const showAuthModal = ref(false)
 const authMode = ref('login')
@@ -241,7 +245,7 @@ const authError = ref(false)
 const authForm = ref({ username: '', password: '', nickname: '' })
 const taskStreams = createTaskStreams({
   onActiveChange: (tasks) => {
-    activeTasks.value = tasks
+    streamingTasks.value = tasks
   },
 })
 let messageTimer = null
@@ -268,7 +272,8 @@ const systemStatusText = computed(() => {
       ? `上传 ${uploadProgress.value.percent}%`
       : '处理中'
   }
-  if (importingHost.value) return '链接导入中'
+  if (importPaused.value) return '导入待重连'
+  if (importMessage.value) return '链接导入中'
   if (activeTasks.value.length) return `后台任务 ${activeTasks.value.length}`
   return '系统就绪'
 })
@@ -303,7 +308,10 @@ const {
 } = workspace
 const {
   videoUrl,
-  importingHost,
+  importMessage,
+  importPaused,
+  resumeImport,
+  stopTracking,
   pendingFile,
   confirmSelection,
   clearSelection,
@@ -538,6 +546,7 @@ const handleAuthExpired = () => {
 
 const handleOnline = () => {
   isOffline.value = false
+  if (importPaused.value) void resumeImport()
   showMsg('网络已恢复，正在同步最新状态')
   if (!DEMO_MODE && currentUser.value) fetchList()
 }

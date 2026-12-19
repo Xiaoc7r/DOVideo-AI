@@ -94,7 +94,16 @@ class InfrastructureSmokeTest {
             Integer.class),
         "requires an empty disposable dovideo_ci");
     var fly = Flyway.configure().dataSource(ds).callbacks(new LegacySchemaPreflight()).load();
-    assertTrue(fly.migrate().migrationsExecuted >= 6);
+    assertTrue(fly.migrate().migrationsExecuted >= 9);
+    assertEquals(
+        java.util.List.of("user_id", "id"),
+        db.queryForList(
+            """
+        SELECT column_name FROM information_schema.statistics
+        WHERE table_schema=DATABASE() AND table_name='media_files'
+        AND index_name='idx_media_user_cursor' ORDER BY seq_in_index
+        """,
+            String.class));
     assertEquals(0, fly.migrate().migrationsExecuted);
     db.update(
         "INSERT INTO media_files(id,user_id,filename,status,file_path) VALUES(7,1,'test.mp4','COMPLETED','fixture')");

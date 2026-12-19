@@ -42,13 +42,14 @@ class ResourcePolicyTest {
       assertEquals(0.00016, t.currentUsage().estimatedCost(), 1e-10);
       t.modelCall("B", "abcd", "总结", 2, 4, System.nanoTime(), null);
       assertEquals(63, t.currentUsage().estimatedTokens());
-      assertEquals(6, t.outputLimit("abcd", 70, 0, 2, 4));
-      assertEquals(7, t.outputLimit("abcd", 500, 0.000201, 2, 4));
-      assertThrows(
-          AgentLoopService.BudgetExceededException.class, () -> t.outputLimit("abcd", 64, 0, 2, 4));
+      assertEquals(6, t.currentUsage().outputLimit("abcd", 70, 0, 2, 4));
+      assertEquals(7, t.currentUsage().outputLimit("abcd", 500, 0.000201, 2, 4));
       assertThrows(
           AgentLoopService.BudgetExceededException.class,
-          () -> t.outputLimit("abcd", 100, 0.000171, 2, 4));
+          () -> t.currentUsage().outputLimit("abcd", 64, 0, 2, 4));
+      assertThrows(
+          AgentLoopService.BudgetExceededException.class,
+          () -> t.currentUsage().outputLimit("abcd", 100, 0.000171, 2, 4));
     } finally {
       t.clear();
     }

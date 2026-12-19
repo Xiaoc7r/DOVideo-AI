@@ -18,6 +18,7 @@ jobs:
           bash -n scripts/dev-up.sh
           bash -n scripts/stack-test.sh
           python3 scripts/evaluate-claims.py
+          python3 scripts/evaluate-claims.py --semantic
           python3 scripts/test_evaluate_claims.py
           docker compose --env-file .env.example config --quiet
           docker compose --env-file .env.example --profile vector config --quiet

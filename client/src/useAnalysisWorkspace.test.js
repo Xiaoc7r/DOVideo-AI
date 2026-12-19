@@ -297,3 +297,81 @@ test('demo never reads or replaces private drafts and leaves no agent data on te
   assert.equal(write.mock.callCount(), 0)
   assert.equal(network.mock.callCount(), 0)
 })
+
+for (const action of ['switch', 'reopen', 'delete', 'logout', 'removeOther']) {
+  test('pending auto classification: ' + action, async () => {
+    const classification = deferred()
+    const submissions = []
+    let routeSignal
+    globalThis.fetch = async (url, options) => {
+      if (url === '/analysis/route') {
+        routeSignal = options.signal
+        return classification.promise
+      }
+      if (url.startsWith('/analysis/ai?')) {
+        submissions.push(new URL(url, 'http://localhost').searchParams)
+        return new Response('ok', { headers: { 'X-Analysis-Run': 'first-run' } })
+      }
+      if (url.startsWith('/analysis/analysis-status')) return json({ state: 'NOT_STARTED' })
+      return json(null)
+    }
+    const w = setup()
+    await w.openAgent(item)
+    w.sidebar.value.goal = 'A'
+    w.sidebar.value.analysisMode = 'AUTO'
+    const done = w.submitAgent()
+    assert.equal(w.pendingTasks.value.length, 1)
+    w.closeSidebar()
+    await w.openAgent({ id: 8, filename: 'second.mp4' })
+    w.sidebar.value.goal = 'B'
+    if (action === 'reopen') {
+      await w.openAgent(item)
+      assert.equal(w.sidebar.value.loading, true)
+      await w.submitAgent()
+    }
+    if (action === 'delete') w.discardMediaWorkspace(item.id)
+    if (action === 'removeOther') w.discardMediaWorkspace(8)
+    if (action === 'logout') {
+      clearAuthToken()
+      w.resetWorkspace()
+    }
+    classification.resolve(json({ mode: 'LEARNING' }))
+    await done
+    assert.equal(w.pendingTasks.value.length, 0)
+    if (action === 'delete' || action === 'logout') {
+      assert.equal(routeSignal.aborted, true)
+      assert.equal(submissions.length, 0)
+      assert.equal(w.starts.length, 0)
+      return
+    }
+    assert.equal(submissions.length, 1)
+    assert.deepEqual(Object.fromEntries(submissions[0]), { id: '7', goal: 'A', mode: 'LEARNING' })
+    assert.equal(w.starts.length, 1)
+    assert.match(w.starts[0][3], /runId=first-run/)
+    await w.starts[0][4]({ state: 'COMPLETED', result: 'A report' })
+    if (action === 'switch') {
+      assert.equal(w.sidebar.value.goal, 'B')
+      assert.equal(w.sidebar.value.content, '')
+    }
+    if (action === 'reopen') {
+      assert.equal(w.sidebar.value.content, 'A report')
+      assert.equal(w.sidebar.value.analysisMode, 'LEARNING')
+    }
+  })
+}
+test('deleting during transcription preflight prevents late submission', async () => {
+  const pending = deferred()
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return pending.promise
+  }
+  const w = setup()
+  const done = w.transcribe(item.id)
+  w.discardMediaWorkspace(item.id)
+  pending.resolve(json({ state: 'NOT_STARTED' }))
+  await done
+  assert.equal(calls, 1)
+  assert.equal(w.starts.length, 0)
+  assert.equal(w.pendingTasks.value.length, 0)
+})

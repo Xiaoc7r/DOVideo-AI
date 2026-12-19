@@ -5,8 +5,6 @@ import com.example.server.dto.VideoContext;
 import com.example.server.entity.MediaFile;
 import com.example.server.mapper.MediaFileMapper;
 import com.example.server.utils.MinioUtils;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -19,8 +17,6 @@ import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
-import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -35,7 +31,6 @@ public class MediaService {
   private final MediaFileMapper mediaFileMapper;
   private final StringRedisTemplate redisTemplate;
   private final MinioUtils minioUtils;
-  private final ObjectMapper objectMapper;
   private final AgentCheckpointService checkpointService;
   private final AgentTelemetry telemetry;
   private final QdrantVectorStore vectorStore;
@@ -52,7 +47,6 @@ public class MediaService {
       MediaFileMapper mediaFileMapper,
       StringRedisTemplate redisTemplate,
       MinioUtils minioUtils,
-      ObjectMapper objectMapper,
       AgentCheckpointService checkpointService,
       AgentTelemetry telemetry,
       QdrantVectorStore vectorStore,
@@ -61,7 +55,6 @@ public class MediaService {
     this.mediaFileMapper = mediaFileMapper;
     this.redisTemplate = redisTemplate;
     this.minioUtils = minioUtils;
-    this.objectMapper = objectMapper;
     this.checkpointService = checkpointService;
     this.telemetry = telemetry;
     this.vectorStore = vectorStore;
@@ -100,44 +93,11 @@ public class MediaService {
     try {
       mediaFileMapper.insert(mediaFile);
       rememberContentHash(mediaFile.getId(), md5);
-      invalidateUserList(userId);
       return mediaFile;
     } catch (RuntimeException e) {
       removeUploadedObject(fileUrl, e);
       throw e;
     }
-  }
-
-  public List<MediaFile> listByUser(Long userId) {
-    String cacheKey = null;
-    try {
-      cacheKey = currentListCacheKey(userId);
-      String cached = cacheKey == null ? null : redisTemplate.opsForValue().get(cacheKey);
-      if (cached != null) {
-        return objectMapper.readValue(cached, new TypeReference<List<MediaFile>>() {});
-      }
-    } catch (Exception e) {
-      log.warn("media_list_cache_read_failed userId={}", userId, e);
-    }
-
-    QueryWrapper<MediaFile> query = new QueryWrapper<>();
-    List<MediaFile> mediaFiles =
-        mediaFileMapper.selectList(
-            query
-                .select("id", "filename", "status", "cover_url", "upload_time")
-                .eq("user_id", userId)
-                .orderByDesc("id"));
-    try {
-      // Keep the generation captured before the DB query. A concurrent mutation
-      // moves future readers to a new key even if this old query finishes later.
-      if (cacheKey != null)
-        redisTemplate
-            .opsForValue()
-            .set(cacheKey, objectMapper.writeValueAsString(mediaFiles), 30, TimeUnit.MINUTES);
-    } catch (Exception e) {
-      log.warn("media_list_cache_write_failed userId={}", userId, e);
-    }
-    return mediaFiles;
   }
 
   public String contentHash(Long mediaId) {
@@ -167,7 +127,6 @@ public class MediaService {
               @Override
               public void afterCommit() {
                 purgeRuntimeArtifacts(mediaId);
-                invalidateUserList(userId);
               }
             });
   }
@@ -209,18 +168,6 @@ public class MediaService {
       cleanup.run();
     } catch (RuntimeException e) {
       log.warn("media_runtime_cleanup_failed mediaId={} artifact={}", mediaId, artifact, e);
-    }
-  }
-
-  public void invalidateUserList(Long userId) {
-    if (userId == null) return;
-    try {
-      String generationKey = userListKey(userId) + ":generation";
-      String previous = redisTemplate.opsForValue().get(generationKey);
-      redisTemplate.opsForValue().set(generationKey, UUID.randomUUID().toString());
-      if (previous != null) redisTemplate.delete(userListKey(userId) + ":" + previous);
-    } catch (RuntimeException e) {
-      log.warn("media_list_cache_invalidation_failed userId={}", userId, e);
     }
   }
 
@@ -292,23 +239,6 @@ public class MediaService {
     }
   }
 
-  private String userListKey(Long userId) {
-    return "media:list:v3:user:" + userId;
-  }
-
-  private String currentListCacheKey(Long userId) {
-    String generationKey = userListKey(userId) + ":generation";
-    String generation = redisTemplate.opsForValue().get(generationKey);
-    if (generation == null) {
-      String fresh = UUID.randomUUID().toString();
-      generation =
-          Boolean.TRUE.equals(redisTemplate.opsForValue().setIfAbsent(generationKey, fresh))
-              ? fresh
-              : redisTemplate.opsForValue().get(generationKey);
-    }
-    return generation == null ? null : userListKey(userId) + ":" + generation;
-  }
-
   private String fileSuffix(String filename) {
     int dot = filename.lastIndexOf('.');
     return dot >= 0 ? filename.substring(dot) : "";
@@ -324,11 +254,18 @@ public class MediaService {
   }
 
   public List<MediaFile> page(Long userId, Long before, int limit, String query) {
-    if (limit < 1 || limit > 100 || query.length() > 255)
+    if (limit < 1 || limit > 100 || query == null || query.length() > 255)
       throw new IllegalArgumentException("分页参数无效");
     return mediaFileMapper.selectList(
         new QueryWrapper<MediaFile>()
-            .select("id", "filename", "status", "cover_url", "upload_time")
+            // On interleaved libraries MySQL may choose the upload-time index and sort every match.
+            // An optimizer hint (instead of FORCE INDEX) still permits legacy index names.
+            .select(
+                "/*+ INDEX(media_files idx_media_user_cursor) */ id",
+                "filename",
+                "status",
+                "cover_url",
+                "upload_time")
             .eq("user_id", userId)
             .lt(before != null, "id", before)
             .apply(!query.isBlank(), "LOCATE({0},filename)>0", query.trim())

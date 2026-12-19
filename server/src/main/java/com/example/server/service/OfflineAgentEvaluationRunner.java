@@ -47,6 +47,12 @@ public class OfflineAgentEvaluationRunner implements ApplicationRunner {
     }
 
     tasks = new java.util.ArrayList<>(tasks);
+    if (args.containsOption("extended-evaluation")) {
+      try (InputStream input =
+          new ClassPathResource("evaluation/extended-video-tasks.json").getInputStream()) {
+        tasks.addAll(objectMapper.readValue(input, new TypeReference<List<GoldenTask>>() {}));
+      }
+    }
     pairs().stream().map(Pair::task).forEach(tasks::add);
     int passed = 0;
     var perMode = new java.util.TreeMap<String, java.util.IntSummaryStatistics>();
@@ -54,7 +60,11 @@ public class OfflineAgentEvaluationRunner implements ApplicationRunner {
       GoldenTask task = tasks.get(index);
       var tally =
           perMode.computeIfAbsent(task.mode(), ignored -> new java.util.IntSummaryStatistics());
-      String traceId = telemetry.start(-1L - index, task.context().userGoal());
+      String traceId =
+          telemetry.start(
+              -1L - index,
+              task.context().userGoal(),
+              com.example.server.dto.AnalysisMode.fromRequest(task.mode()));
       telemetry.bind(traceId);
       try {
         var profile =
@@ -63,8 +73,7 @@ public class OfflineAgentEvaluationRunner implements ApplicationRunner {
         AgentState state = agentLoopService.run(null, task.context(), profile);
         Map<String, Object> metrics = evaluationService.evaluate(task.context(), state);
         double keywordCoverage =
-            keywordCoverage(
-                String.join(" ", state.result().conclusions()), task.expectedKeywords());
+            keywordCoverage(String.join(" ", state.result().facts()), task.expectedKeywords());
         boolean success =
             AgentLoopService.isResultValid(state.result(), profile)
                 && Boolean.TRUE.equals(metrics.get("criticPassed"))
@@ -118,22 +127,43 @@ public class OfflineAgentEvaluationRunner implements ApplicationRunner {
       long evidenceStartMs,
       long evidenceEndMs) {
     boolean matches(com.example.server.dto.AnalysisResult result) {
-      String conclusions = String.join(" ", result.conclusions()).replaceAll("\\s+", "");
-      return result.sections().stream()
+      var facts =
+          result.facts().stream()
+              .map(GoldenTask::compact)
+              .filter(s -> !s.isBlank())
+              .collect(java.util.stream.Collectors.toSet());
+      for (String forbidden : forbiddenClaims) {
+        var phrase = compact(forbidden);
+        var token =
+            java.util.regex.Pattern.compile(
+                (phrase.matches("[0-9].*") ? "(?<![0-9.])" : "")
+                    + java.util.regex.Pattern.quote(phrase)
+                    + (phrase.matches(".*[0-9]") ? "(?![0-9.%])" : ""));
+        if (facts.stream().anyMatch(f -> token.matcher(f).find())) return false;
+      }
+      var sections =
+          result.sections().stream()
               .filter(s -> s.items().stream().anyMatch(i -> !i.isBlank()))
               .map(s -> s.key())
-              .toList()
-              .containsAll(requiredSections)
-          && forbiddenClaims.stream()
-              .noneMatch(
-                  f ->
-                      java.util.regex.Pattern.compile(
-                              java.util.regex.Pattern.quote(f)
-                                  + (f.matches(".*[0-9]$") ? "(?![0-9.%])" : ""))
-                          .matcher(conclusions)
-                          .find())
+              .toList();
+      // An extra, unrelated citation in the right time window cannot satisfy the task.
+      return sections.containsAll(requiredSections)
           && result.evidence().stream()
-              .anyMatch(e -> e.timestampMs() >= evidenceStartMs && e.timestampMs() < evidenceEndMs);
+              .filter(e -> e.timestampMs() >= evidenceStartMs && e.timestampMs() < evidenceEndMs)
+              .map(e -> compact(e.claim().isBlank() ? e.content() : e.claim()))
+              .filter(facts::contains)
+              .anyMatch(
+                  claim ->
+                      expectedKeywords.isEmpty()
+                          || expectedKeywords.stream()
+                              .map(GoldenTask::compact)
+                              .anyMatch(claim::contains));
+    }
+
+    private static String compact(String text) {
+      return java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
+          .toLowerCase(Locale.ROOT)
+          .replaceAll("(?U)\\s+", "");
     }
 
     public GoldenTask {

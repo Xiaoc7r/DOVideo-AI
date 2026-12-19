@@ -42,7 +42,7 @@
             ><small>或拖到这里 · 最大 2 GB</small></span
           >
         </label>
-        <form v-if="!importingHost" class="link-input" @submit.prevent="$emit('import-url')">
+        <form v-if="!importMessage" class="link-input" @submit.prevent="$emit('import-url')">
           <svg
             width="20"
             height="20"
@@ -93,9 +93,12 @@
       </div>
     </div>
 
-    <p v-if="importingHost" class="import-help" role="status">
-      正在后台导入 {{ importingHost }} 的视频，可继续上传本地文件。
-    </p>
+    <div v-if="importPaused" class="upload-resume" role="status">
+      <span>{{ importMessage }}</span>
+      <button type="button" @click="$emit('resume-import')">重新连接</button>
+      <button type="button" @click="$emit('stop-tracking')">停止跟踪</button>
+    </div>
+    <p v-else-if="importMessage" class="import-help" role="status">{{ importMessage }}</p>
     <div v-if="resumeHint && !uploading" class="upload-resume" role="status">
       <span>{{ resumeHint }}</span>
       <button type="button" @click="$emit('resume')">继续上传</button>
@@ -108,12 +111,21 @@ import { ref } from 'vue'
 const videoUrl = defineModel({ type: String, required: true })
 defineProps({
   uploading: Boolean,
-  importingHost: String,
+  importMessage: String,
+  importPaused: Boolean,
   uploadProgress: { type: Object, required: true },
   cancellable: Boolean,
   resumeHint: String,
 })
-const emit = defineEmits(['select', 'import-url', 'cancel', 'resume', 'discard'])
+const emit = defineEmits([
+  'select',
+  'import-url',
+  'resume-import',
+  'stop-tracking',
+  'cancel',
+  'resume',
+  'discard',
+])
 const isDragOver = ref(false)
 let dragDepth = 0
 const handleDragEnter = () => {

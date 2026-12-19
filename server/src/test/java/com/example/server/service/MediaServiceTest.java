@@ -7,14 +7,9 @@ import static org.mockito.Mockito.*;
 import com.example.server.entity.MediaFile;
 import com.example.server.mapper.MediaFileMapper;
 import com.example.server.utils.MinioUtils;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
 
 class MediaServiceTest {
   @Test
@@ -26,7 +21,6 @@ class MediaServiceTest {
             mapper,
             mock(StringRedisTemplate.class),
             mock(MinioUtils.class),
-            new ObjectMapper(),
             mock(AgentCheckpointService.class),
             mock(AgentTelemetry.class),
             mock(QdrantVectorStore.class),
@@ -62,12 +56,9 @@ class MediaServiceTest {
   }
 
   @Test
-  void deletionAttemptsIndependentCleanupAndInvalidatesListAfterFailures() {
+  void deletionStillCleansRuntimeArtifactsAfterIndependentFailures() {
     MediaFileMapper mapper = mock(MediaFileMapper.class);
     StringRedisTemplate redis = mock(StringRedisTemplate.class);
-    ValueOperations<String, String> values = mock(ValueOperations.class);
-    when(redis.opsForValue()).thenReturn(values);
-    when(values.get("media:list:v3:user:7:generation")).thenReturn("before");
     AgentCheckpointService checkpoints = mock(AgentCheckpointService.class);
     AgentTelemetry telemetry = mock(AgentTelemetry.class);
     QdrantVectorStore vectors = mock(QdrantVectorStore.class);
@@ -78,7 +69,6 @@ class MediaServiceTest {
             mapper,
             redis,
             mock(MinioUtils.class),
-            new ObjectMapper(),
             checkpoints,
             telemetry,
             vectors,
@@ -109,58 +99,60 @@ class MediaServiceTest {
     verify(mapper, never()).selectById(anyLong());
     verify(checkpoints).deleteMedia(42L);
     verify(vectors).deleteMedia(42L);
-    verify(redis).delete("media:list:v3:user:7:before");
+    verify(redis).delete(anyCollection());
+    verify(redis, never()).opsForValue();
   }
 
   @Test
-  void aListQueryFinishingAfterDeletionCannotRestoreTheOldCacheForFutureReaders() {
-    MediaFileMapper mapper = mock(MediaFileMapper.class);
-    StringRedisTemplate redis = mock(StringRedisTemplate.class);
-    ValueOperations<String, String> values = mock(ValueOperations.class);
-    when(redis.opsForValue()).thenReturn(values);
-    Map<String, String> cache = new HashMap<>();
-    when(values.get(anyString())).thenAnswer(call -> cache.get(call.getArgument(0)));
-    when(values.setIfAbsent(anyString(), anyString()))
-        .thenAnswer(call -> cache.putIfAbsent(call.getArgument(0), call.getArgument(1)) == null);
-    doAnswer(
-            call -> {
-              cache.put(call.getArgument(0), call.getArgument(1));
-              return null;
-            })
-        .when(values)
-        .set(anyString(), anyString());
-    doAnswer(
-            call -> {
-              cache.put(call.getArgument(0), call.getArgument(1));
-              return null;
-            })
-        .when(values)
-        .set(anyString(), anyString(), anyLong(), any(TimeUnit.class));
-    when(redis.delete(anyString())).thenAnswer(call -> cache.remove(call.getArgument(0)) != null);
-    MediaService service =
+  void pageUsesBoundedKeysetQueriesAndNeverCachesStaleRows() {
+    var mapper = mock(MediaFileMapper.class);
+    var redis = mock(StringRedisTemplate.class);
+    var service =
         new MediaService(
             mock(MediaCleanup.class),
             mapper,
             redis,
             mock(MinioUtils.class),
-            new ObjectMapper(),
             mock(AgentCheckpointService.class),
             mock(AgentTelemetry.class),
             mock(QdrantVectorStore.class),
             mock(VideoContextService.class));
-    MediaFile deleted = new MediaFile();
-    deleted.setId(42L);
+    MediaFile row = new MediaFile();
+    row.setId(17L);
     when(mapper.selectList(any()))
         .thenAnswer(
             call -> {
-              service.invalidateUserList(7L);
-              return List.of(deleted); // Snapshot was read just before the delete committed.
+              com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<MediaFile> query =
+                  call.getArgument(0);
+              String where = query.getSqlSegment();
+              assertTrue(where.contains("user_id =") && where.contains("id <"));
+              assertTrue(where.contains("ORDER BY id DESC") && where.endsWith("LIMIT 24"));
+              assertFalse(query.getSqlSelect().contains("transcript_text"));
+              assertFalse(query.getSqlSelect().contains("ai_summary"));
+              assertTrue(
+                  query
+                      .getSqlSelect()
+                      .startsWith("/*+ INDEX(media_files idx_media_user_cursor) */ id,"));
+              assertFalse(where.contains("50%_"));
+              assertTrue(query.getParamNameValuePairs().containsValue("50%_"));
+              assertTrue(query.getParamNameValuePairs().containsValue(7L));
+              assertTrue(query.getParamNameValuePairs().containsValue(20L));
+              return List.of(row);
             })
         .thenReturn(List.of());
+    assertEquals(List.of(row), service.page(7L, 20L, 24, " 50%_ "));
+    assertTrue(service.page(7L, 20L, 24, " 50%_ ").isEmpty());
+    verifyNoInteractions(redis);
+  }
 
-    assertEquals(1, service.listByUser(7L).size());
-    assertTrue(service.listByUser(7L).isEmpty());
-    assertTrue(service.listByUser(7L).isEmpty());
-    verify(mapper, times(2)).selectList(any());
+  @Test
+  void invalidPagingDoesNotReachTheDatabase() {
+    var mapper = mock(MediaFileMapper.class);
+    var service = new MediaService(null, mapper, null, null, null, null, null, null);
+    assertThrows(IllegalArgumentException.class, () -> service.page(7L, null, 0, ""));
+    assertThrows(IllegalArgumentException.class, () -> service.page(7L, null, 101, ""));
+    assertThrows(IllegalArgumentException.class, () -> service.page(7L, null, 24, "x".repeat(256)));
+    assertThrows(IllegalArgumentException.class, () -> service.page(7L, null, 24, null));
+    verifyNoInteractions(mapper);
   }
 }

@@ -1,5 +1,5 @@
 import { computed, ref, watch } from 'vue'
-import { API_BASE, apiRequest, captureAuthSession } from './api.js'
+import { apiRequest, captureAuthSession } from './api.js'
 import {
   DEMO_EVALUATION,
   DEMO_ITEM,
@@ -10,35 +10,19 @@ import {
   demoAnswer,
 } from './demoData.js'
 
-const DEFAULT_GOAL = '理解视频核心内容，提炼关键结论，并给出带时间戳的证据和可执行建议'
+import {
+  DEFAULT_GOAL,
+  ANALYSIS_MODES,
+  GOAL_PRESETS,
+  analysisScope,
+  loadGoalDraft,
+  loadModeDraft,
+  saveGoalDraft,
+  saveModeDraft,
+  clearDraft,
+} from './analysisGoals.js'
+import { useTaskSubmissions } from './useTaskSubmissions.js'
 
-// 分析模式选项。GENERAL/LEARNING/REVIEW/CREATION 与后端 AnalysisMode 枚举一一对应,value 直接作为 mode 参数;
-// AUTO 是纯前端选项:提交前先调 /analysis/route 让 AI 判定出具体模式,再据此发起分析——
-// AUTO 本身绝不会作为 mode 发到任何带 key 的后端接口,从根上避免读写端 key 不对称。
-const ANALYSIS_MODES = [
-  { value: 'AUTO', title: '自动', description: 'AI 按目标智能选择模式' },
-  { value: 'GENERAL', title: '通用', description: '结论 · 时间戳证据 · 建议' },
-  { value: 'LEARNING', title: '学习', description: '知识点大纲 · 重点难点 · 自测题' },
-  { value: 'REVIEW', title: '审查', description: '逻辑漏洞 · 夸大表述 · 遗漏点' },
-  { value: 'CREATION', title: '创作', description: '爆点片段 · 标题 · 口播脚本' },
-]
-const GOAL_PRESETS = [
-  {
-    title: '学习笔记',
-    description: '章节、知识点与复习建议',
-    prompt: '生成结构化学习笔记，按章节提炼知识点，引用关键时间戳，并给出复习建议',
-  },
-  {
-    title: '会议纪要',
-    description: '结论、分歧与待办事项',
-    prompt: '生成会议纪要，整理核心议题、明确结论、分歧点和待办事项，并引用对应时间戳',
-  },
-  {
-    title: '操作手册',
-    description: '步骤、条件与异常处理',
-    prompt: '生成可执行操作手册，提取前置条件、操作步骤、注意事项和异常处理，并引用对应时间戳',
-  },
-]
 const STAGE_LABELS = {
   VIDEO_CONTEXT: '解析语音与画面',
   RETRIEVAL: '检索相关证据',
@@ -305,6 +289,25 @@ export function useAnalysisWorkspace({
     )
   }
 
+  const submissions = useTaskSubmissions({
+    sidebar,
+    taskStreams,
+    startTaskStream,
+    showMessage,
+    refreshAgentMeta,
+  })
+
+  const reconnect = (id, type) => {
+    const pending = submissions.find(id, type)
+    if (!pending) return false
+    workspaceVersion++
+    historyRequestVersion++
+    evidenceRequestVersion++
+    sidebar.value = pending
+    pending.visible = true
+    return true
+  }
+
   const transcribe = async (id) => {
     const item = findMediaItem(id)
     if (demoMode) {
@@ -313,111 +316,14 @@ export function useAnalysisWorkspace({
       sidebar.value.loading = false
       return
     }
-    const panelTitle = item?.filename ? `全量文字提取 · ${item.filename}` : '全量文字提取'
-    if (taskStreams.has(id, 'text')) {
-      openSidebar('text', panelTitle)
-      sidebar.value.mediaId = id
-      sidebar.value.statusMessage = '文字提取正在后台继续，进度会自动同步'
-      return
-    }
-
-    openSidebar('text', panelTitle)
+    if (reconnect(id, 'text')) return
+    openSidebar('text', item?.filename ? '全量文字提取 · ' + item.filename : '全量文字提取')
     sidebar.value.mediaId = id
-    const isCurrent = captureWorkspace()
-    const isCurrentSession = captureAuthSession()
-    sidebar.value.statusMessage = '提取任务已提交，正在识别语音'
-    try {
-      const current = await apiRequest(`/analysis/transcription-status?id=${id}`)
-      if (!current.ok) throw new Error(await current.text())
-      const currentStatus = await current.json()
-      if (!isCurrentSession()) return
-      if (
-        currentStatus.state === 'FAILED' &&
-        currentStatus.result &&
-        isCurrent() &&
-        isCurrentWorkspace(id, 'text')
-      )
-        sidebar.value.content = currentStatus.result
-      if (currentStatus.state === 'COMPLETED') {
-        if (isCurrent() && isCurrentWorkspace(id, 'text')) {
-          sidebar.value.content = currentStatus.result || ''
-          sidebar.value.statusMessage = ''
-          sidebar.value.loading = false
-        }
-        return
-      }
-      if (currentStatus.state === 'QUEUED' || currentStatus.state === 'PROCESSING') {
-        if (isCurrent() && isCurrentWorkspace(id, 'text') && currentStatus.message) {
-          sidebar.value.statusMessage = currentStatus.message
-        }
-        startTaskStream(id, 'text')
-        return
-      }
-      const response = await apiRequest(`/analysis/transcribe?id=${id}`, { method: 'POST' })
-      if (!response.ok) throw new Error(await response.text())
-      if (!isCurrentSession()) return
-      startTaskStream(id, 'text')
-    } catch (error) {
-      if (isCurrent() && isCurrentWorkspace(id, 'text')) {
-        sidebar.value.content = ''
-        sidebar.value.statusMessage = ''
-        sidebar.value.error = error.message || '文字提取失败，请稍后重试'
-        sidebar.value.loading = false
-      }
-    }
-  }
-
-  const analyze = async (id, goal, mode = 'GENERAL') => {
-    const isCurrentSession = captureAuthSession()
-    const isCurrent = captureWorkspace()
-    const resolvedMode = mode || 'GENERAL'
-    const scope = analysisScope(goal, resolvedMode)
-    if (taskStreams.has(id, 'ai', scope)) {
-      sidebar.value.mode = 'result'
-      sidebar.value.loading = true
-      sidebar.value.statusMessage = '这个目标已有分析在进行，正在接管进度'
-      return
-    }
-
-    sidebar.value.loading = true
-    sidebar.value.mode = 'result'
-    sidebar.value.content = ''
-    sidebar.value.statusMessage = '任务已提交，正在排队进入 Agent 流水线'
-    sidebar.value.streamOffline = false
-    sidebar.value.streamRetry = 0
-    try {
-      const params = new URLSearchParams({ id: String(id), goal, mode: resolvedMode })
-      const response = await apiRequest(`/analysis/ai?${params}`, { method: 'POST' })
-      const message = await response.text()
-      if (!isCurrentSession()) return
-      if (response.status === 409) {
-        startTaskStream(id, 'ai', goal, resolvedMode, response.headers?.get?.('X-Analysis-Run'))
-        refreshAgentMeta(id, goal, false, resolvedMode)
-        return
-      }
-      if (!response.ok) {
-        if (isCurrent() && isCurrentWorkspace(id, 'ai', goal, resolvedMode)) {
-          showMessage(message, true)
-          sidebar.value.loading = false
-          sidebar.value.statusMessage = ''
-          sidebar.value.mode = 'compose'
-          sidebar.value.error = message
-        }
-        return
-      }
-      startTaskStream(id, 'ai', goal, resolvedMode, response.headers?.get?.('X-Analysis-Run'))
-      refreshAgentMeta(id, goal, false, resolvedMode)
-    } catch (error) {
-      if (isCurrent() && isCurrentWorkspace(id, 'ai', goal, resolvedMode)) {
-        sidebar.value.mode = 'compose'
-        sidebar.value.error = error.message || String(error)
-        sidebar.value.loading = false
-        sidebar.value.statusMessage = ''
-      }
-    }
+    return submissions.transcribe(sidebar.value)
   }
 
   const openAgent = async (item) => {
+    if (reconnect(item.id, 'ai')) return
     workspaceVersion += 1
     historyRequestVersion++
     const isCurrent = captureWorkspace()
@@ -502,18 +408,6 @@ export function useAnalysisWorkspace({
     sidebar.value.evaluation = DEMO_EVALUATION
   }
 
-  // AUTO 模式的意图路由:仅凭目标文本让后端 AI 判定出具体模式。apiRequest 已解包信封,
-  // response.json() 直接就是 { mode, reason }。失败由调用方兜底,这里只负责发起请求。
-  const routeMode = async (goal) => {
-    const response = await apiRequest('/analysis/route', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ goal }),
-    })
-    if (!response.ok) throw new Error(await response.text())
-    return response.json()
-  }
-
   const submitAgent = async () => {
     const goal = sidebar.value.goal.trim()
     if (!goal || sidebar.value.loading) return
@@ -553,35 +447,7 @@ export function useAnalysisWorkspace({
       }, 450)
       return
     }
-    let mode = sidebar.value.analysisMode || 'GENERAL'
-    if (mode === 'AUTO') {
-      // 先把 AUTO 落定成具体模式,再提交。落定结果写回 sidebar.analysisMode,
-      // 之后的状态查询 / 重跑 / 元信息刷新都用它,确保与提交端 key 完全一致。
-      sidebar.value.mode = 'result'
-      sidebar.value.loading = true
-      sidebar.value.content = ''
-      sidebar.value.statusMessage = '正在识别分析意图…'
-      let decision = null
-      try {
-        decision = await routeMode(goal)
-      } catch (error) {
-        console.warn('intent routing failed', error)
-      }
-      // 路由是异步的,用户可能已切到别的视频或改了目标;仅当仍停留在同一任务时才落定并继续。
-      if (!isCurrent() || sidebar.value.mediaId !== mediaId || sidebar.value.goal.trim() !== goal)
-        return
-      if (decision && decision.mode) {
-        mode = decision.mode
-        showMessage(`AI 已识别为「${modeTitle(mode)}」模式：${decision.reason || ''}`.trim())
-      } else {
-        mode = 'GENERAL'
-        showMessage('意图识别暂不可用，已按通用模式分析', true)
-      }
-      sidebar.value.analysisMode = mode
-    }
-    // 记住这次实际使用的具体模式,重开面板时据此恢复,保证能查回本次分析结果。
-    saveModeDraft(mediaId, mode)
-    await analyze(mediaId, goal, mode)
+    await submissions.analyze(sidebar.value)
   }
 
   const startNewAnalysis = () => {
@@ -639,7 +505,6 @@ export function useAnalysisWorkspace({
     historyRequestVersion += 1
     metadataRequestVersion += 1
     const isCurrent = captureWorkspace()
-    const isCurrentSession = captureAuthSession()
     sidebar.value.followUpLoading = false
     sidebar.value.feedbackLoading = false
     evidenceRequestVersion += 1
@@ -656,46 +521,7 @@ export function useAnalysisWorkspace({
       return
     }
 
-    const mediaId = sidebar.value.mediaId
-    const goal = sidebar.value.goal
-    const analysisMode = sidebar.value.analysisMode || 'GENERAL'
-    sidebar.value.rerunLoading = true
-    try {
-      const reviseParams = new URLSearchParams({ mode: analysisMode })
-      const response = await apiRequest(`/analysis/agent-revise?${reviseParams}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mediaId,
-          goal,
-          correctedTasks: tasks,
-          comment: '用户调整 Planner 任务后重新执行',
-        }),
-      })
-      const message = await response.text()
-      if (!response.ok) throw new Error(message || '重新提交失败')
-      if (!isCurrentSession()) return
-      if (isCurrent() && isCurrentWorkspace(mediaId, 'ai', goal, analysisMode)) {
-        sidebar.value.plan = { ...sidebar.value.plan, tasks }
-        cancelPlanEdit()
-        metadataRequestVersion += 1
-        sidebar.value.trace = null
-        sidebar.value.evaluation = null
-        sidebar.value.feedback = null
-        sidebar.value.loading = true
-        sidebar.value.statusMessage = '已按新计划重新提交，正在重新执行'
-        sidebar.value.streamOffline = false
-        sidebar.value.streamRetry = 0
-      }
-      startTaskStream(mediaId, 'ai', goal, analysisMode, response.headers?.get?.('X-Analysis-Run'))
-    } catch (error) {
-      if (isCurrent() && isCurrentWorkspace(mediaId, 'ai', goal, analysisMode)) {
-        showMessage(error.message || '重新提交失败', true)
-      }
-    } finally {
-      if (isCurrent() && isCurrentWorkspace(mediaId, 'ai', goal, analysisMode))
-        sidebar.value.rerunLoading = false
-    }
+    await submissions.revise(sidebar.value, tasks)
   }
 
   const submitFollowUp = async () => {
@@ -842,6 +668,11 @@ export function useAnalysisWorkspace({
   }
 
   const resetWorkspace = () => {
+    submissions.reset()
+    clearPanel()
+  }
+
+  const clearPanel = () => {
     workspaceVersion += 1
     historyRequestVersion += 1
     evidenceRequestVersion += 1
@@ -849,22 +680,19 @@ export function useAnalysisWorkspace({
   }
 
   const discardMediaWorkspace = (mediaId) => {
+    submissions.cancel(mediaId)
     taskStreams.stopMedia(mediaId)
     if (demoMode) {
       resetWorkspace()
       return
     }
-    try {
-      localStorage.removeItem(goalDraftKey(mediaId))
-      localStorage.removeItem(modeDraftKey(mediaId))
-    } catch {
-      // Storage being unavailable should not block media deletion.
-    }
-    if (sidebar.value.mediaId === mediaId) resetWorkspace()
+    clearDraft(mediaId)
+    if (sidebar.value.mediaId === mediaId) clearPanel()
   }
 
   return {
     sidebar,
+    pendingTasks: submissions.pendingTasks,
     goalPresets: GOAL_PRESETS,
     analysisModes: ANALYSIS_MODES,
     traceStages,
@@ -900,71 +728,8 @@ async function readSettledJson(result) {
   }
 }
 
-function modeTitle(value) {
-  return ANALYSIS_MODES.find((m) => m.value === value)?.title || value
-}
-
-function analysisScope(goal, mode) {
-  return `${mode || 'GENERAL'}:${goal}`
-}
-
 function formatDuration(value) {
   const milliseconds = Number(value) || 0
   if (milliseconds < 1000) return `${Math.round(milliseconds)} 毫秒`
   return `${(milliseconds / 1000).toFixed(milliseconds < 10_000 ? 1 : 0)} 秒`
-}
-
-function draftOwner() {
-  try {
-    return (
-      encodeURIComponent(API_BASE) +
-      ':' +
-      (JSON.parse(localStorage.getItem('user') || '{}')?.id || 'guest')
-    )
-  } catch {
-    return 'guest'
-  }
-}
-function goalDraftKey(mediaId) {
-  return `dovideo:goal:${draftOwner()}:${mediaId}`
-}
-
-function loadGoalDraft(mediaId) {
-  try {
-    return localStorage.getItem(goalDraftKey(mediaId)) || DEFAULT_GOAL
-  } catch {
-    return DEFAULT_GOAL
-  }
-}
-
-function saveGoalDraft(mediaId, goal) {
-  if (!mediaId || !goal?.trim()) return
-  try {
-    localStorage.setItem(goalDraftKey(mediaId), goal.trim())
-  } catch {
-    // Private browsing can disable storage; the current session still works.
-  }
-}
-
-function modeDraftKey(mediaId) {
-  return `dovideo:mode:${draftOwner()}:${mediaId}`
-}
-
-function loadModeDraft(mediaId) {
-  try {
-    return localStorage.getItem(modeDraftKey(mediaId)) || 'GENERAL'
-  } catch {
-    return 'GENERAL'
-  }
-}
-
-// 只持久化“具体模式”。AUTO 是临时选择,落定后才是真实模式;绝不把 AUTO 写进草稿,
-// 否则重开时会用 AUTO 去查状态(后端按 GENERAL 解析),反而查不回真正的结果。
-function saveModeDraft(mediaId, mode) {
-  if (!mediaId || !mode || mode === 'AUTO') return
-  try {
-    localStorage.setItem(modeDraftKey(mediaId), mode)
-  } catch {
-    // Private browsing can disable storage; the current session still works.
-  }
 }
