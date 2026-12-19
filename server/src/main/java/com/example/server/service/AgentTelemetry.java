@@ -133,7 +133,7 @@ public class AgentTelemetry {
     if (traceId != null) stage(traceId, stage, startedNanos, false);
   }
 
-  public void modelCall(
+  public BudgetUsage modelCall(
       String stage,
       String prompt,
       String response,
@@ -151,11 +151,13 @@ public class AgentTelemetry {
             && ((long) usage.inputTokenCount() + usage.outputTokenCount()) > 0;
     long inputTokens = reported ? usage.inputTokenCount() : estimatedIn;
     long outputTokens = reported ? usage.outputTokenCount() : estimatedOut;
+    boolean empty = response == null || response.isBlank();
+    if (empty) OperationCounter.MODEL_EMPTY_RESPONSES.increment();
+    if (!reported) OperationCounter.MODEL_MISSING_USAGE.increment();
     OperationCounter.MODEL_CALLS.increment();
     OperationCounter.MODEL_TOKENS.add(inputTokens + outputTokens);
     String traceId = currentTrace.get();
     TraceData trace = traceId == null ? null : find(traceId);
-    if (trace == null) return;
     double cost =
         (inputTokens * inputPricePerMillion + outputTokens * outputPricePerMillion) / 1_000_000D;
     var run = RunContext.current();
@@ -163,9 +165,12 @@ public class AgentTelemetry {
       try {
         runs.charge(run, inputTokens + outputTokens, cost);
       } catch (RuntimeException unavailable) {
+        OperationCounter.MODEL_CHARGE_FAILURES.increment();
         throw new AgentLoopService.BudgetExceededException("用量无法入账，停止追加模型调用", unavailable);
       }
     }
+    var charge = new BudgetUsage(inputTokens + outputTokens, cost);
+    if (trace == null) return charge;
     trace.increment("budgetTokens", inputTokens + outputTokens);
     if (reported) {
       trace.increment("inputTokensReported", inputTokens);
@@ -176,18 +181,44 @@ public class AgentTelemetry {
     trace.increment("inputTokensEstimated", estimatedIn);
     trace.increment("outputTokensEstimated", estimatedOut);
     trace.estimatedCost.add(cost);
-    stage(traceId, stage, startedNanos, true);
+    if (empty) {
+      trace.increment("emptyModelResponses", 1);
+    } else {
+      stage(traceId, stage, startedNanos, true);
+    }
+    return charge;
   }
 
   public BudgetUsage currentUsage() {
     String traceId = currentTrace.get();
     TraceData trace = traceId == null ? null : find(traceId);
-    return trace == null
-        ? new BudgetUsage(0, 0)
-        : new BudgetUsage(trace.counterValue("budgetTokens"), trace.estimatedCost.sum());
+    if (trace != null)
+      return new BudgetUsage(trace.counterValue("budgetTokens"), trace.estimatedCost.sum());
+    var run = RunContext.current();
+    return run != null && run.attempt() > 0 ? runs.usage(run) : new BudgetUsage(0, 0);
   }
 
-  public record BudgetUsage(long estimatedTokens, double estimatedCost) {}
+  public record BudgetUsage(long estimatedTokens, double estimatedCost) {
+    public BudgetUsage plus(BudgetUsage charge) {
+      return new BudgetUsage(
+          estimatedTokens + charge.estimatedTokens, estimatedCost + charge.estimatedCost);
+    }
+
+    public int outputLimit(
+        String prompt, long tokenBudget, double costBudget, double inputPrice, double outputPrice) {
+      long estimate = estimateTokens(prompt);
+      long available = tokenBudget - estimatedTokens - estimate;
+      if (costBudget > 0) {
+        double remaining = (costBudget - estimatedCost) * 1_000_000D - estimate * inputPrice;
+        available = Math.min(available, (long) Math.floor(remaining / outputPrice));
+      }
+      if (available < 1) {
+        OperationCounter.BUDGET_REJECTIONS.increment();
+        throw new AgentLoopService.BudgetExceededException("模型请求预计超出剩余 Token 或成本预算");
+      }
+      return (int) Math.min(8192, available);
+    }
+  }
 
   public Map<String, Object> latest(Long taskId, String goal) {
     return latest(taskId, goal, AnalysisMode.GENERAL);
@@ -285,9 +316,14 @@ public class AgentTelemetry {
 
   private static long estimateTokens(String text) {
     if (text == null || text.isEmpty()) return 0;
-    long nonAscii = text.codePoints().filter(codePoint -> codePoint > 127).count();
-    long ascii = text.codePoints().count() - nonAscii;
-    return Math.max(1, nonAscii + (ascii + 3) / 4);
+    long ascii = 0, nonAscii = 0;
+    for (int offset = 0; offset < text.length(); ) {
+      int cp = text.codePointAt(offset);
+      if (cp <= 127) ascii++;
+      else nonAscii++;
+      offset += Character.charCount(cp);
+    }
+    return nonAscii + (ascii + 3) / 4;
   }
 
   private static class TraceData {
@@ -336,21 +372,5 @@ public class AgentTelemetry {
       result.put("estimatedCost", estimatedCost.sum());
       return result;
     }
-  }
-
-  public int outputLimit(
-      String prompt, long tokenBudget, double costBudget, double inputPrice, double outputPrice) {
-    BudgetUsage usage = currentUsage();
-    long estimate = estimateTokens(prompt);
-    long available = tokenBudget - usage.estimatedTokens() - estimate;
-    if (costBudget > 0) {
-      double remaining = (costBudget - usage.estimatedCost()) * 1_000_000D - estimate * inputPrice;
-      available = Math.min(available, (long) Math.floor(remaining / outputPrice));
-    }
-    if (available < 1) {
-      OperationCounter.BUDGET_REJECTIONS.increment();
-      throw new AgentLoopService.BudgetExceededException("模型请求预计超出剩余 Token 或成本预算");
-    }
-    return (int) Math.min(8192, available);
   }
 }

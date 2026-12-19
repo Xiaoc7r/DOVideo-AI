@@ -75,3 +75,33 @@ tests:
         exp_alerts:
           - exp_labels: { instance: worker, severity: warning }
             exp_annotations: { summary: "旧运行事件频繁到达，请核对消息顺序" }
+  - interval: 1m
+    input_series:
+      - series: 'dovideo_model_charge_failures_total{instance="worker"}'
+        values: '0+1x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: DOVideoModelAccounting
+        exp_alerts:
+          - exp_labels: { instance: worker, severity: warning }
+            exp_annotations: { summary: "模型用量写入失败或多次超时未收到回执，请核对供应商用量" }
+  - interval: 1m
+    input_series:
+      - series: 'dovideo_model_unconfirmed_timeouts_total{instance="worker"}'
+        values: '0+1x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: DOVideoModelAccounting
+        exp_alerts:
+          - exp_labels: { instance: worker, severity: warning }
+            exp_annotations: { summary: "模型用量写入失败或多次超时未收到回执，请核对供应商用量" }
+  - interval: 1m
+    input_series:
+      - series: 'dovideo_model_empty_responses_total{instance="worker"}'
+        values: '0+1x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: DOVideoEmptyModelReplies
+        exp_alerts:
+          - exp_labels: { instance: worker, severity: warning }
+            exp_annotations: { summary: "模型连续返回空内容，请检查模型配置与输出限制" }

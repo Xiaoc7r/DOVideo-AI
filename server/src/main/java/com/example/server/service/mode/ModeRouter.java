@@ -62,6 +62,7 @@ public class ModeRouter {
 
   /** 面向用户请求的路由入口。自动路由本身也会消耗一次模型调用，因此使用独立配额； 配额不足或 Redis 不可用时直接按 GENERAL 继续，不让增强能力拖垮主流程。 */
   public RouteDecision route(String goal, Long userId) {
+    if (goal == null || goal.isBlank()) return route(goal);
     if (!tryAcquireQuota(userId)) {
       return new RouteDecision(AnalysisMode.GENERAL, "自动路由当前繁忙,已按通用模式分析");
     }
