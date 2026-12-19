@@ -24,6 +24,10 @@ class ModelFixture(BaseHTTPRequestHandler):
         self.server.calls.append(item)
         accept = item["source"] == item["claim"] or self.server.always_accept
         verdict = "SUPPORTED" if accept else "CONTRADICTED"
+        if getattr(self.server, "semantic", False):
+            verdict = ["SUPPORTED", "CONTRADICTED", "INSUFFICIENT"][(len(self.server.calls) - 1) % 3]
+            if self.server.conflate and verdict == "INSUFFICIENT":
+                verdict = "CONTRADICTED"
         body = json.dumps({"choices": [{"message": {"content": verdict}}],
                            "usage": {"total_tokens": 25}}).encode()
         self.send_response(200)
@@ -62,6 +66,25 @@ class EvaluateClaimsTest(unittest.TestCase):
                 bad = evaluate("--live")
                 self.assertEqual(bad.returncode, 1)
                 self.assertIn('"false_accept": 1', bad.stdout)
+
+                server.calls.clear()
+                server.semantic = True
+                server.conflate = False
+                dry = evaluate("--semantic", "--limit", "8")
+                self.assertEqual(dry.returncode, 0, dry.stderr)
+                manifest = json.loads(dry.stdout)
+                self.assertEqual(len(manifest["categories"]), 8)
+                self.assertEqual(manifest["claims"], 24)
+                self.assertEqual(server.calls, [])
+                run = evaluate("--semantic", "--live")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(len(server.calls), 3)
+                self.assertTrue(all(item["source"] != item["claim"] for item in server.calls))
+                server.conflate = True
+                bad = evaluate("--semantic", "--live")
+                self.assertEqual(bad.returncode, 1)
+                self.assertIn('"wrong_negative_reason": 1', bad.stdout)
+                self.assertEqual(server.calls[:3], server.calls[3:])
             finally:
                 server.shutdown()
                 worker.join()

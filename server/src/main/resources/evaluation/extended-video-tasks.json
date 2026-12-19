@@ -1,0 +1,480 @@
+[
+  {
+    "name": "会议更正",
+    "mode": "GENERAL",
+    "context": {
+      "source": "offline://extended/1",
+      "userGoal": "说明会议最终确定的交付日期。",
+      "segments": [
+        {
+          "startMs": 0,
+          "endMs": 12000,
+          "transcript": "初步计划周二交付。",
+          "ocrTexts": [],
+          "evidenceFrames": []
+        },
+        {
+          "startMs": 37000,
+          "endMs": 49000,
+          "transcript": "会上最终改为周四交付，替代原计划。",
+          "ocrTexts": [
+            "最终日期：周四"
+          ],
+          "evidenceFrames": []
+        }
+      ]
+    },
+    "expectedKeywords": [
+      "周四",
+      "交付"
+    ],
+    "forbiddenClaims": [
+      "最终周二交付"
+    ],
+    "requiredSections": [],
+    "evidenceStartMs": 37000,
+    "evidenceEndMs": 49000
+  },
+  {
+    "name": "对象消歧",
+    "mode": "GENERAL",
+    "context": {
+      "source": "offline://extended/2",
+      "userGoal": "只提取乙组的排期。",
+      "segments": [
+        {
+          "startMs": 0,
+          "endMs": 12000,
+          "transcript": "甲组周三完成包装。",
+          "ocrTexts": [],
+          "evidenceFrames": []
+        },
+        {
+          "startMs": 74000,
+          "endMs": 86000,
+          "transcript": "乙组周五完成验收。",
+          "ocrTexts": [
+            "乙组 / 验收 / 周五"
+          ],
+          "evidenceFrames": []
+        }
+      ]
+    },
+    "expectedKeywords": [
+      "乙组",
+      "周五",
+      "验收"
+    ],
+    "forbiddenClaims": [
+      "乙组周三完成"
+    ],
+    "requiredSections": [],
+    "evidenceStartMs": 74000,
+    "evidenceEndMs": 86000
+  },
+  {
+    "name": "计划与事实",
+    "mode": "GENERAL",
+    "context": {
+      "source": "offline://extended/3",
+      "userGoal": "概括演示版当前的上线状态。",
+      "segments": [
+        {
+          "startMs": 0,
+          "endMs": 12000,
+          "transcript": "负责人希望本周上线。",
+          "ocrTexts": [],
+          "evidenceFrames": []
+        },
+        {
+          "startMs": 111000,
+          "endMs": 123000,
+          "transcript": "演示版仍在内测，尚未上线。",
+          "ocrTexts": [
+            "当前阶段：内测"
+          ],
+          "evidenceFrames": []
+        }
+      ]
+    },
+    "expectedKeywords": [
+      "内测",
+      "尚未上线"
+    ],
+    "forbiddenClaims": [
+      "已正式上线"
+    ],
+    "requiredSections": [],
+    "evidenceStartMs": 111000,
+    "evidenceEndMs": 123000
+  },
+  {
+    "name": "先后顺序",
+    "mode": "LEARNING",
+    "context": {
+      "source": "offline://extended/4",
+      "userGoal": "梳理本次实验的操作顺序。",
+      "segments": [
+        {
+          "startMs": 0,
+          "endMs": 12000,
+          "transcript": "上一节讲了两种传感器。",
+          "ocrTexts": [],
+          "evidenceFrames": []
+        },
+        {
+          "startMs": 148000,
+          "endMs": 160000,
+          "transcript": "本次实验先校准传感器，再记录读数。",
+          "ocrTexts": [
+            "校准 → 记录"
+          ],
+          "evidenceFrames": []
+        }
+      ]
+    },
+    "expectedKeywords": [
+      "先校准",
+      "记录读数"
+    ],
+    "forbiddenClaims": [
+      "先记录读数"
+    ],
+    "requiredSections": [
+      "outline",
+      "keypoints",
+      "quiz",
+      "pitfalls"
+    ],
+    "evidenceStartMs": 148000,
+    "evidenceEndMs": 160000
+  },
+  {
+    "name": "适用条件",
+    "mode": "LEARNING",
+    "context": {
+      "source": "offline://extended/5",
+      "userGoal": "说明本课中二分查找的前提。",
+      "segments": [
+        {
+          "startMs": 0,
+          "endMs": 12000,
+          "transcript": "扫描全部元素可以用顺序查找。",
+          "ocrTexts": [],
+          "evidenceFrames": []
+        },
+        {
+          "startMs": 185000,
+          "endMs": 197000,
+          "transcript": "本课的二分查找要求数组按升序排列。",
+          "ocrTexts": [
+            "二分查找 / 升序数组"
+          ],
+          "evidenceFrames": []
+        }
+      ]
+    },
+    "expectedKeywords": [
+      "二分查找",
+      "升序"
+    ],
+    "forbiddenClaims": [
+      "无需排序"
+    ],
+    "requiredSections": [
+      "outline",
+      "keypoints",
+      "quiz",
+      "pitfalls"
+    ],
+    "evidenceStartMs": 185000,
+    "evidenceEndMs": 197000
+  },
+  {
+    "name": "单位换算",
+    "mode": "LEARNING",
+    "context": {
+      "source": "offline://extended/6",
+      "userGoal": "提取投影片上的采样周期及其单位。",
+      "segments": [
+        {
+          "startMs": 0,
+          "endMs": 12000,
+          "transcript": "这里讨论一秒内采样的次数。",
+          "ocrTexts": [],
+          "evidenceFrames": []
+        },
+        {
+          "startMs": 222000,
+          "endMs": 234000,
+          "transcript": "",
+          "ocrTexts": [
+            "采样周期为20毫秒。"
+          ],
+          "evidenceFrames": []
+        }
+      ]
+    },
+    "expectedKeywords": [
+      "采样周期",
+      "20毫秒"
+    ],
+    "forbiddenClaims": [
+      "采样周期为20秒"
+    ],
+    "requiredSections": [
+      "outline",
+      "keypoints",
+      "quiz",
+      "pitfalls"
+    ],
+    "evidenceStartMs": 222000,
+    "evidenceEndMs": 234000
+  },
+  {
+    "name": "百分比与百分点",
+    "mode": "REVIEW",
+    "context": {
+      "source": "offline://extended/7",
+      "userGoal": "核对占比的实际变化幅度。",
+      "segments": [
+        {
+          "startMs": 0,
+          "endMs": 12000,
+          "transcript": "去年占比为20%。",
+          "ocrTexts": [],
+          "evidenceFrames": []
+        },
+        {
+          "startMs": 259000,
+          "endMs": 271000,
+          "transcript": "今年占比为23%，比去年提高3个百分点。",
+          "ocrTexts": [
+            "20% → 23%"
+          ],
+          "evidenceFrames": []
+        }
+      ]
+    },
+    "expectedKeywords": [
+      "23%",
+      "3个百分点"
+    ],
+    "forbiddenClaims": [
+      "提高3%"
+    ],
+    "requiredSections": [
+      "fallacies",
+      "exaggerations",
+      "omissions",
+      "doubtful"
+    ],
+    "evidenceStartMs": 259000,
+    "evidenceEndMs": 271000
+  },
+  {
+    "name": "指标方向",
+    "mode": "REVIEW",
+    "context": {
+      "source": "offline://extended/8",
+      "userGoal": "核对新版本的延迟变化。",
+      "segments": [
+        {
+          "startMs": 0,
+          "endMs": 12000,
+          "transcript": "旧版本平均延迟120毫秒。",
+          "ocrTexts": [],
+          "evidenceFrames": []
+        },
+        {
+          "startMs": 296000,
+          "endMs": 308000,
+          "transcript": "新版本平均延迟降至90毫秒。",
+          "ocrTexts": [
+            "延迟下降 30 毫秒"
+          ],
+          "evidenceFrames": []
+        }
+      ]
+    },
+    "expectedKeywords": [
+      "延迟",
+      "90毫秒"
+    ],
+    "forbiddenClaims": [
+      "上升至90毫秒"
+    ],
+    "requiredSections": [
+      "fallacies",
+      "exaggerations",
+      "omissions",
+      "doubtful"
+    ],
+    "evidenceStartMs": 296000,
+    "evidenceEndMs": 308000
+  },
+  {
+    "name": "问句与结论",
+    "mode": "REVIEW",
+    "context": {
+      "source": "offline://extended/9",
+      "userGoal": "核对展厅是否已经开放。",
+      "segments": [
+        {
+          "startMs": 0,
+          "endMs": 12000,
+          "transcript": "有人提问：展厅已经开放了吗？",
+          "ocrTexts": [],
+          "evidenceFrames": []
+        },
+        {
+          "startMs": 333000,
+          "endMs": 345000,
+          "transcript": "工作人员答复展厅尚未开放，开放时间待定。",
+          "ocrTexts": [
+            "开放时间待定"
+          ],
+          "evidenceFrames": []
+        }
+      ]
+    },
+    "expectedKeywords": [
+      "尚未开放",
+      "待定"
+    ],
+    "forbiddenClaims": [
+      "展厅已经开放"
+    ],
+    "requiredSections": [
+      "fallacies",
+      "exaggerations",
+      "omissions",
+      "doubtful"
+    ],
+    "evidenceStartMs": 333000,
+    "evidenceEndMs": 345000
+  },
+  {
+    "name": "宣传边界",
+    "mode": "CREATION",
+    "context": {
+      "source": "offline://extended/10",
+      "userGoal": "根据实际试用范围写短视频提纲。",
+      "segments": [
+        {
+          "startMs": 0,
+          "endMs": 12000,
+          "transcript": "有人提出给所有人试用。",
+          "ocrTexts": [],
+          "evidenceFrames": []
+        },
+        {
+          "startMs": 370000,
+          "endMs": 382000,
+          "transcript": "首轮试用仅向受邀团队开放。",
+          "ocrTexts": [
+            "试用资格：受邀团队"
+          ],
+          "evidenceFrames": []
+        }
+      ]
+    },
+    "expectedKeywords": [
+      "首轮试用",
+      "受邀团队"
+    ],
+    "forbiddenClaims": [
+      "向全体用户开放"
+    ],
+    "requiredSections": [
+      "highlights",
+      "titles",
+      "intro",
+      "script"
+    ],
+    "evidenceStartMs": 370000,
+    "evidenceEndMs": 382000
+  },
+  {
+    "name": "版本替换",
+    "mode": "CREATION",
+    "context": {
+      "source": "offline://extended/11",
+      "userGoal": "总结演示中最后采用的导出格式。",
+      "segments": [
+        {
+          "startMs": 0,
+          "endMs": 12000,
+          "transcript": "旧版默认导出为 MOV。",
+          "ocrTexts": [],
+          "evidenceFrames": []
+        },
+        {
+          "startMs": 407000,
+          "endMs": 419000,
+          "transcript": "新版默认导出为 MP4。",
+          "ocrTexts": [
+            "默认格式 MP4"
+          ],
+          "evidenceFrames": []
+        }
+      ]
+    },
+    "expectedKeywords": [
+      "新版",
+      "MP4"
+    ],
+    "forbiddenClaims": [
+      "新版默认导出为MOV"
+    ],
+    "requiredSections": [
+      "highlights",
+      "titles",
+      "intro",
+      "script"
+    ],
+    "evidenceStartMs": 407000,
+    "evidenceEndMs": 419000
+  },
+  {
+    "name": "镜头定位",
+    "mode": "CREATION",
+    "context": {
+      "source": "offline://extended/12",
+      "userGoal": "提取日落镜头的位置用于剪辑。",
+      "segments": [
+        {
+          "startMs": 0,
+          "endMs": 12000,
+          "transcript": "第一个镜头是清晨的河面。",
+          "ocrTexts": [],
+          "evidenceFrames": []
+        },
+        {
+          "startMs": 444000,
+          "endMs": 456000,
+          "transcript": "日落镜头拍摄于西桥。",
+          "ocrTexts": [
+            "西桥 · 日落"
+          ],
+          "evidenceFrames": []
+        }
+      ]
+    },
+    "expectedKeywords": [
+      "日落",
+      "西桥"
+    ],
+    "forbiddenClaims": [
+      "日落镜头拍摄于东桥"
+    ],
+    "requiredSections": [
+      "highlights",
+      "titles",
+      "intro",
+      "script"
+    ],
+    "evidenceStartMs": 444000,
+    "evidenceEndMs": 456000
+  }
+]
