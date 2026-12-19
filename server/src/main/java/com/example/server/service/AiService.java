@@ -633,6 +633,5 @@ public class AiService {
               .eq("id", mediaFile.getId())
               .and(query -> query.isNull("transcript_text").or().eq("transcript_text", "")));
     }
-    mediaService.invalidateUserList(mediaFile.getUserId());
   }
 }

@@ -148,8 +148,7 @@ final class AnalysisLifecycleScenarios {
     var contexts = mock(VideoContextService.class);
     var telemetry = mock(AgentTelemetry.class);
     var clean = new MediaCleanup(db, store, vectors, json);
-    var media =
-        tx(new MediaService(clean, mapper, redis, store, json, cp, telemetry, vectors, contexts));
+    var media = tx(new MediaService(clean, mapper, redis, store, cp, telemetry, vectors, contexts));
     var locks = mock(RedissonClient.class);
     var lock = mock(RLock.class);
     when(locks.getLock(anyString())).thenReturn(lock);
