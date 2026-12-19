@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="client/public/dovideo.svg" width="96" height="96" alt="DOVideo-AI">
+</p>
+
 <h1 align="center">DOVideo-AI</h1>
 
 <p align="center">
@@ -27,39 +31,69 @@
 
 ## 项目预览
 
-<p align="center">
-  <img src="https://github.com/user-attachments/assets/8bfeed0e-28df-4527-86bf-e549f5516dcc" width="100%" alt="DOVideo-AI 工作台中的 Agent 分析结果">
-</p>
+**从报告跳回原片。** 点击示例报告里的 `00:24`，播放器会跳到中序遍历的演示画面。也可以在「证据检索」中搜索“遍历”，对照三个片段里根节点的访问顺序。
 
-视频工作台集中管理解析任务。选中视频后可手动选择分析模式，也可交给 Agent 自动判断。分析结果会展示结构化结论、时间戳证据、执行计划、阶段轨迹和质量评估，并支持结合历史上下文继续追问。
+<a href="docs/images/analysis-workspace.png"><img src="docs/images/analysis-workspace.png" width="100%" alt="二叉树遍历示例，左侧为原片与五个时间点，右侧为可追问的分析报告"></a>
 
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <a href="docs/images/video-library.png"><img src="docs/images/video-library.png" width="100%" alt="DOVideo-AI 视频工作台"></a><br>
-      <b>视频工作台</b><br>
-      <sub>上传视频、管理解析任务</sub>
+      <a href="docs/images/video-library.png"><img src="docs/images/video-library.png" width="100%" alt="视频工作台支持本地上传、链接导入和按文件名搜索"></a><br>
+      <b>上传与搜索视频</b>
     </td>
     <td width="50%" align="center" valign="top">
-      <a href="docs/images/agent-compose.png"><img src="docs/images/agent-compose.png" width="100%" alt="DOVideo-AI Agent 目标输入"></a><br>
-      <b>Agent 目标输入</b><br>
-      <sub>选择分析模式，输入任务目标</sub>
+      <a href="docs/images/agent-compose.png"><img src="docs/images/agent-compose.png" width="100%" alt="在学习模式下输入二叉树遍历的分析目标"></a><br>
+      <b>选择模式与设定目标</b>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/images/evidence-search.png"><img src="docs/images/evidence-search.png" width="100%" alt="检索遍历，展开 00:24 处的讲解并回看中序遍历"></a><br>
+      <b>检索证据与回看原片</b>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/images/agent-details.png"><img src="docs/images/agent-details.png" width="100%" alt="查看示例分析计划、执行轨迹与质量评估"></a><br>
+      <b>查看计划、耗时与核验结果</b>
     </td>
   </tr>
 </table>
 
 <details>
-<summary>更多界面截图</summary>
+<summary>查看手机端、首页与登录界面</summary>
 
-**登录与注册**
+<table>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <a href="docs/images/mobile-library.png"><img src="docs/images/mobile-library.png" width="100%" alt="手机端视频列表及操作入口"></a><br>
+      <b>视频资料库</b>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <a href="docs/images/mobile-compose.png"><img src="docs/images/mobile-compose.png" width="100%" alt="手机端分析模式与目标设置"></a><br>
+      <b>分析目标</b>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <a href="docs/images/mobile-report.png"><img src="docs/images/mobile-report.png" width="100%" alt="手机端横向时间轴与追问框"></a><br>
+      <b>对照原片</b>
+    </td>
+  </tr>
+</table>
 
-![DOVideo-AI 登录与注册](docs/images/login-register.png)
-
-**Agent 分析详情**
-
-<img src="https://github.com/user-attachments/assets/9e04ecca-a2a5-4d59-89d7-8f4329858070" width="100%" alt="DOVideo-AI Agent 分析详情">
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/images/welcome.png"><img src="docs/images/welcome.png" width="100%" alt="首页可选择视频文件、粘贴链接或直接试读示例报告"></a><br>
+      <b>首页与免登录示例</b>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="docs/images/login-register.png"><img src="docs/images/login-register.png" width="100%" alt="登录窗口与注册入口"></a><br>
+      <b>登录与注册</b>
+    </td>
+  </tr>
+</table>
 
 </details>
+
+截图来自浏览器实测，资料库使用测试账号与样例数据。按[前端启动步骤](#4-启动前端)运行后，打开 `http://localhost:5173/?demo` 即可体验内置短片和预设报告，无需登录或调用模型。
 
 ---
 
@@ -246,7 +280,7 @@ npm run dev
 
 浏览器访问 `http://localhost:5173`。开发环境默认通过 Vite 代理访问后端；后端地址不同时修改 `VITE_DEV_PROXY_TARGET`，前后端分开部署时再设置 `VITE_API_BASE_URL`。
 
-只查看前端 Agent 工作台时，可以打开 `http://localhost:5173/?demo`。Demo 模式使用内置示例数据，不依赖后端服务。
+只体验界面时可直接从本节开始，点击首页「体验示例」。内置的一分钟无声短片、报告、检索与追问示例均可在前端独立运行。
 
 ### 常见问题
 
