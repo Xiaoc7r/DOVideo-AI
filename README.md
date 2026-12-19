@@ -31,8 +31,6 @@
 
 ## 项目预览
 
-**从报告跳回原片。** 点击示例报告里的 `00:24`，播放器会跳到中序遍历的演示画面。也可以在「证据检索」中搜索“遍历”，对照三个片段里根节点的访问顺序。
-
 <a href="docs/images/analysis-workspace.png"><img src="docs/images/analysis-workspace.png" width="100%" alt="二叉树遍历示例，左侧为原片与五个时间点，右侧为可追问的分析报告"></a>
 
 <table>
@@ -93,7 +91,7 @@
 
 </details>
 
-截图来自浏览器实测，资料库使用测试账号与样例数据。按[前端启动步骤](#4-启动前端)运行后，打开 `http://localhost:5173/?demo` 即可体验内置短片和预设报告，无需登录或调用模型。
+按[前端启动步骤](#4-启动前端)运行后，打开 `http://localhost:5173/?demo` 即可体验内置短片和预设报告
 
 ---
 
@@ -342,11 +340,12 @@ Java 使用 Google Java Format，网页与扩展使用 Prettier，CI 检查格�
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=Xiaoc7r%2FDOVideo-AI&amp;type=date&amp;legend=top-left">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=xiaoc7r%2Fdovideo-ai&amp;type=date&amp;legend=top-left&amp;theme=dark">
-    <img alt="DOVideo-AI Star History" src="https://api.star-history.com/chart?repos=xiaoc7r%2Fdovideo-ai&amp;type=date&amp;legend=top-left">
-  </picture>
+<a href="https://www.star-history.com/?repos=Xiaoc7r%2FDOVideo-AI&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Xiaoc7r/DOVideo-AI&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Xiaoc7r/DOVideo-AI&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=Xiaoc7r/DOVideo-AI&type=date&legend=top-left" />
+ </picture>
 </a>
 
 ## License
