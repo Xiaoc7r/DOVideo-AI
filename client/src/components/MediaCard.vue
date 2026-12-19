@@ -97,11 +97,13 @@ const statusClass = computed(() =>
   props.task ? 'processing' : mediaStatusClass(props.item.status),
 )
 const statusLabel = computed(() =>
-  props.task
-    ? props.task.type === 'ai'
-      ? '分析中'
-      : '转写中'
-    : mediaStatusLabel(props.item.status),
+  props.task?.pending
+    ? '提交中'
+    : props.task
+      ? props.task.type === 'ai'
+        ? '分析中'
+        : '转写中'
+      : mediaStatusLabel(props.item.status),
 )
 const statusTitle = computed(() =>
   !props.task

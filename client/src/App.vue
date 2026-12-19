@@ -231,7 +231,8 @@ const AnalysisPanel = defineAsyncComponent({
 })
 const deletingId = ref(null)
 const isOffline = ref(typeof navigator !== 'undefined' && navigator.onLine === false)
-const activeTasks = ref([])
+const streamingTasks = ref([])
+const activeTasks = computed(() => [...workspace.pendingTasks.value, ...streamingTasks.value])
 const currentUser = ref(null)
 const showAuthModal = ref(false)
 const authMode = ref('login')
@@ -241,7 +242,7 @@ const authError = ref(false)
 const authForm = ref({ username: '', password: '', nickname: '' })
 const taskStreams = createTaskStreams({
   onActiveChange: (tasks) => {
-    activeTasks.value = tasks
+    streamingTasks.value = tasks
   },
 })
 let messageTimer = null
