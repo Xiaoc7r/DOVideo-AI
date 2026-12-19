@@ -31,7 +31,10 @@ npm run format
 npm run format:check
 npm test
 npm run build
+npm run test:browser
 ```
+
+`npm run test:browser` 使用本机 Chrome 测试上一步的生产构建。也可设置环境变量 `CHROME_PATH` 指向 Chromium 可执行文件。浏览器测试只在本地回环地址启动临时服务，使用内置短片和模拟的 API 响应。
 
 在 `extension` 中执行 `node --test`。CI 会运行后端完整验证、网页和扩展测试、格式与部署配置检查。首次下载格式器或打包插件会增加构建时间，不影响应用运行开销。
 
