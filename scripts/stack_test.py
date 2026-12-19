@@ -1,6 +1,7 @@
 """Black-box exercise against the packaged app. Only paid inference is replaced."""
 import hashlib
 import json
+import math
 import os
 import secrets
 import subprocess
@@ -10,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -17,6 +19,7 @@ BASE = "http://127.0.0.1:9090"
 FACT = "项目会议决定延期发布"
 SEEN = set()
 DRAFTS = []
+EMPTY_PLANNER_SENT = threading.Event()
 PAUSE_ASR = threading.Event()
 STARTED_ASR = threading.Event()
 RESUME_ASR = threading.Event()
@@ -56,7 +59,13 @@ class Models(BaseHTTPRequestHandler):
         elif self.path == "/v1/embeddings":
             data = {"data": [{"index": 0, "embedding": [0.1, 0.8, 0.2]}]}
         else:
-            reply = json.dumps(complete(json.loads(payload)), ensure_ascii=False)
+            request = json.loads(payload)
+            if "的 Planner" in request["messages"][-1]["content"] and not EMPTY_PLANNER_SENT.is_set():
+                # The provider charged for this turn even though its response was blank.
+                EMPTY_PLANNER_SENT.set()
+                reply = "   "
+            else:
+                reply = json.dumps(complete(request), ensure_ascii=False)
             data = {"id": "fixture", "object": "chat.completion", "model": "fixture",
                     "created": int(time.time()), "usage": {"prompt_tokens": 80,
                     "completion_tokens": 40, "total_tokens": 120}, "choices": [
@@ -70,7 +79,7 @@ class Models(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def api(path, method="GET", body=None, *, file=None, **params):
+def api(path, method="GET", body=None, *, file=None, verbose=True, **params):
     headers = {"Authorization": "Bearer " + token} if token else {}
     if path == "/analysis/ai":
         headers["traceparent"] = "00-" + "c" * 32 + "-" + "d" * 16 + "-01"
@@ -82,7 +91,8 @@ def api(path, method="GET", body=None, *, file=None, **params):
         body = (b'--partBoundary\r\nContent-Disposition: form-data; name="file"; filename="video.mp4"\r\n'
                 b'Content-Type: video/mp4\r\n\r\n' + file + b'\r\n--partBoundary--\r\n')
     url = BASE + path + "?" + urllib.parse.urlencode(params)
-    print(method, path)
+    if verbose:
+        print(method, path)
     with urllib.request.urlopen(urllib.request.Request(url, body, headers, method=method), timeout=95) as response:
         if path.endswith("-events"):
             for line in response:
@@ -133,6 +143,29 @@ def scrape():
         return dict(line.split() for line in response.read().decode().splitlines() if not line.startswith("#"))
 
 
+def measure_library(media):
+    """Exercise the packaged app on loopback. Check correctness, log timing without a flaky gate."""
+    workers, samples = 4, 128
+
+    def read_page(_):
+        start = time.perf_counter()
+        rows = api("/media/list", verbose=False)
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        assert len(rows) == 1 and rows[0]["id"] == media
+        assert rows[0].keys() <= {"id", "filename", "status", "coverUrl", "uploadTime"}
+        return elapsed_ms
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(read_page, range(workers)))
+        start = time.perf_counter()
+        timings = sorted(pool.map(read_page, range(samples)))
+        duration = time.perf_counter() - start
+    percentiles = " ".join(
+        f"p{q}={timings[math.ceil(samples * q / 100) - 1]:.2f}ms" for q in (50, 95, 99)
+    )
+    print(f"BENCH GET /media/list rows=1 workers={workers} n={samples} {percentiles} rps={samples / duration:.1f}")
+
+
 def exercise():
     global token, process
     wait_ready()
@@ -148,7 +181,7 @@ def exercise():
     assert api("/media/upload-status", uploadId=session, fingerprint=digest) == [0]
     media = api("/media/complete-upload", "POST", uploadId=session)["id"]
     assert media == api("/media/complete-upload", "POST", uploadId=session)["id"]
-    assert len(api("/media/list")) == 1
+    measure_library(media)
     assert api("/media/playback", id=media)
     assert len(api("/analysis/download", id=media)) > 100
     api("/analysis/transcribe", "POST", id=media)
@@ -192,7 +225,13 @@ def exercise():
         raise AssertionError("metrics must require authentication")
     except urllib.error.HTTPError as exc:
         assert exc.code == 401
-    assert int(scrape()["dovideo_model_tokens_total"]) > 0
+    metrics = scrape()
+    assert EMPTY_PLANNER_SENT.is_set()
+    assert int(metrics["dovideo_model_empty_responses_total"]) == 1
+    counters = trace["counters"]
+    assert counters["emptyModelResponses"] == 1
+    assert counters["budgetTokens"] == counters["modelCalls"] * 120
+    assert int(metrics["dovideo_model_tokens_total"]) >= counters["budgetTokens"]
     assert trace["counters"]["criticEvidenceRefreshes"] == 1
     assert api("/analysis/evidence-search", id=media, query="延期发布")
     assert FACT in api("/analysis/evidence-detail", id=media, startMs=0)["transcript"]

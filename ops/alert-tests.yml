@@ -104,4 +104,4 @@ tests:
         alertname: DOVideoEmptyModelReplies
         exp_alerts:
           - exp_labels: { instance: worker, severity: warning }
-            exp_annotations: { summary: "模型连续返回空内容，请检查模型配置与输出限制" }
+            exp_annotations: { summary: "模型频繁返回空内容，请检查模型配置与输出限制" }

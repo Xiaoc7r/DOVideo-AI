@@ -56,4 +56,4 @@ groups:
       - alert: DOVideoEmptyModelReplies
         expr: increase(dovideo_model_empty_responses_total[10m]) >= 3
         labels: { severity: warning }
-        annotations: { summary: "模型连续返回空内容，请检查模型配置与输出限制" }
+        annotations: { summary: "模型频繁返回空内容，请检查模型配置与输出限制" }
