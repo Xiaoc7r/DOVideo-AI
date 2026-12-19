@@ -124,7 +124,13 @@ export async function uploadVideoInChunks(file, onProgress = () => {}, signal, u
 
   const totalBytes = file.size
   const totalChunks = Math.ceil(totalBytes / CHUNK_SIZE)
-  const { uploadId, uploadedChunks } = await resolveUploadSession(file, totalChunks, signal, userId)
+  const { uploadId, uploadedChunks } = await resolveUploadSession(
+    file,
+    totalChunks,
+    signal,
+    userId,
+    onProgress,
+  )
 
   const pendingChunks = []
   let uploadedBytes = 0
@@ -225,8 +231,9 @@ function isDeadUploadSession(status, detail) {
   )
 }
 
-async function resolveUploadSession(file, totalChunks, signal, userId) {
-  const fingerprint = await fileIdentity(file, signal)
+async function resolveUploadSession(file, totalChunks, signal, userId, onProgress) {
+  const fingerprint = await fileIdentity(file, signal, onProgress)
+  throwIfAborted(signal)
   let scopedUploadId = readStoredUploadId(file, userId)
   try {
     const previous = localStorage.getItem(storageKey(file, userId) + ':fingerprint')
@@ -290,19 +297,29 @@ async function resolveUploadSession(file, totalChunks, signal, userId) {
   return { uploadId, uploadedChunks: new Set() }
 }
 
-async function fileIdentity(file, signal) {
+async function fileIdentity(file, signal, onProgress) {
   if (!globalThis.crypto?.subtle) {
     throw new Error('浏览器无法计算文件摘要，请通过 HTTPS 或 localhost 打开页面')
   }
+  let previousPercent = -1
   const hashes = new Uint8Array(Math.ceil(file.size / CHUNK_SIZE) * 32)
   for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
     throwIfAborted(signal)
     const bytes = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer()
+    throwIfAborted(signal)
     hashes.set(
       new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
       (offset / CHUNK_SIZE) * 32,
     )
+    throwIfAborted(signal)
+    const checkedBytes = offset + bytes.byteLength
+    const percent = Math.floor((checkedBytes * 100) / file.size)
+    if (percent !== previousPercent) {
+      onProgress({ phase: 'checking', checkedBytes, totalBytes: file.size, percent })
+      previousPercent = percent
+    }
   }
+  throwIfAborted(signal)
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', hashes)), (b) =>
     b.toString(16).padStart(2, '0'),
   ).join('')

@@ -1,9 +1,11 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, onMounted } from 'vue'
 const authPanel = ref(null)
+onMounted(() => authPanel.value?.querySelector('#auth-username')?.focus())
 const authForm = defineModel({ type: Object, required: true })
 defineProps({
   authMode: String,
+  pendingName: String,
   authError: Boolean,
   authMessage: String,
   authLoading: Boolean,
@@ -28,8 +30,20 @@ const switchAuthMode = () => emit('switch')
         <h2 id="auth-title" class="auth-title">
           {{ authMode === 'login' ? '用户登录' : '新用户注册' }}
         </h2>
-        <button class="close-btn" @click="closeAuthModal" aria-label="关闭登录窗口">×</button>
+        <button class="close-btn" @click="closeAuthModal" aria-label="关闭登录窗口">
+          <svg
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <path d="M5 5l14 14M5 19L19 5" />
+          </svg>
+        </button>
       </div>
+      <p v-if="pendingName" class="auth-note">已选 {{ pendingName }}，登录后确认上传。</p>
       <form class="auth-body" @submit.prevent="handleAuth">
         <div class="input-group">
           <label for="auth-username">用户名</label>

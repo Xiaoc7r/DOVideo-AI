@@ -90,13 +90,13 @@ test('media card retains actions, availability, task status and deletion feedbac
   task.value = { type: 'ai' }
   deleting.value = true
   await nextTick()
-  assert.ok(descendants(root).some((node) => node.text === 'ANALYZING'))
+  assert.ok(descendants(root).some((node) => node.text === '分析中'))
   assert.equal(buttons()[0].props.disabled, true)
   item.value.status = 'PROCESSING'
   task.value = null
   await nextTick()
   assert.ok(buttons().every((button) => button.props.disabled))
-  assert.ok(descendants(root).some((node) => node.text === 'PROCESSING'))
+  assert.ok(descendants(root).some((node) => node.text === '处理中'))
   app.unmount()
 })
 

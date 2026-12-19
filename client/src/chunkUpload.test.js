@@ -164,3 +164,32 @@ test('same file metadata with new bytes starts a separate upload after lost ackn
   assert.equal((await uploadVideoInChunks(same('BBB'), () => {}, null, 7)).bytes, 'BBB')
   assert.equal(writes, 2)
 })
+
+test('hashing reports local bytes separately and cancelling the last block avoids network requests', async (t) => {
+  const controller = new AbortController()
+  const fetch = t.mock.method(globalThis, 'fetch', () => {
+    throw new Error('unexpected request')
+  })
+  const checking = []
+  const large = new File([new Uint8Array(6 * 1024 * 1024)], 'large.mp4')
+  await assert.rejects(
+    uploadVideoInChunks(
+      large,
+      (progress) => {
+        checking.push(progress)
+        if (progress.percent === 100) controller.abort()
+      },
+      controller.signal,
+      7,
+    ),
+    (error) => error.aborted,
+  )
+  assert.deepEqual(
+    checking.map((p) => p.phase),
+    ['checking', 'checking'],
+  )
+  assert.equal(checking[0].checkedBytes, 5 * 1024 * 1024)
+  assert.equal(checking[1].checkedBytes, large.size)
+  assert.equal(fetch.mock.callCount(), 0)
+  assert.equal(hasUploadProgress(large, 7), false)
+})

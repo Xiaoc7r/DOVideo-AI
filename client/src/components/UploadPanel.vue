@@ -6,108 +6,66 @@
       @change="handleFileChange"
       accept=".mp4,.mov,.mkv,.avi,.webm,.m4v"
       hidden
+      :disabled="uploading"
     />
-
     <div
       class="upload-magnet"
-      :class="{ processing: uploading, 'is-dragover': isDragOver }"
+      :class="{ 'is-dragover': isDragOver }"
       @dragenter.prevent="handleDragEnter"
       @dragover.prevent="isDragOver = true"
       @dragleave.prevent="handleDragLeave"
       @drop.prevent="handleDrop"
     >
-      <div class="split-container" v-if="!uploading">
+      <template v-if="!uploading">
         <label
           role="button"
           tabindex="0"
           @keydown.enter.prevent="$event.currentTarget.click()"
           @keydown.space.prevent="$event.currentTarget.click()"
           for="file-input"
-          class="skew-pane pane-local"
+          class="drop-target"
         >
-          <div class="pane-content unskew">
-            <div class="magnet-icon">
-              <svg
-                width="42"
-                height="42"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                <polyline points="17 8 12 3 7 8"></polyline>
-                <line x1="12" y1="3" x2="12" y2="15"></line>
-              </svg>
-            </div>
-            <span class="magnet-title">LOCAL FILE</span>
-            <span class="magnet-desc">{{ isDragOver ? '松手上传' : '点击 / 拖拽本地文件' }}</span>
-          </div>
+          <svg
+            width="25"
+            height="25"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M3 15v4a2 2 0 002 2h14a2 2 0 002-2v-4M6 9l6-6 6 6M12 3v12" />
+          </svg>
+          <span
+            ><strong>{{ isDragOver ? '松开以上传' : '选择视频文件' }}</strong
+            ><small>或拖到这里 · 最大 2 GB</small></span
+          >
         </label>
-
-        <div class="split-gap"></div>
-
-        <div class="skew-pane pane-url">
-          <div class="pane-content unskew">
-            <div class="magnet-icon">
-              <svg
-                width="42"
-                height="42"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <circle cx="12" cy="12" r="10"></circle>
-                <line x1="2" y1="12" x2="22" y2="12"></line>
-                <path
-                  d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1 4-10z"
-                ></path>
-              </svg>
-            </div>
-            <span class="magnet-title">WEB LINK</span>
-            <span class="magnet-desc">B站 / YouTube / 抖音</span>
-
-            <div class="url-input-box" @click.stop>
-              <input
-                v-model="videoUrl"
-                type="text"
-                inputmode="url"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="粘贴视频链接..."
-                aria-label="视频链接"
-                :disabled="uploading"
-                @keyup.enter="$emit('import-url')"
-              />
-              <button
-                class="url-go-btn"
-                :disabled="uploading"
-                @click="$emit('import-url')"
-                aria-label="解析视频链接"
-              >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="3"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <polyline points="9 18 15 12 9 6"></polyline>
-                </svg>
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
+        <form v-if="!importingHost" class="link-input" @submit.prevent="$emit('import-url')">
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            fill="none"
+            stroke-width="1.8"
+            stroke-linecap="round"
+          >
+            <path d="M9 15l6-6m-5-4 2-2a6 6 0 1 1 9 9l-2 2M5 10l-2 2a6 6 0 0 0 9 9l2-2" />
+          </svg>
+          <input
+            v-model="videoUrl"
+            type="text"
+            inputmode="url"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="粘贴视频链接"
+            aria-label="视频链接"
+          />
+          <button :disabled="!videoUrl.trim()" aria-label="导入视频链接">导入</button>
+        </form>
+      </template>
       <div class="magnet-content busy" v-else>
         <div class="quantum-loader"></div>
         <span class="busy-text">{{ uploadProgress.label }}</span>
@@ -116,7 +74,7 @@
           v-if="uploadProgress.percent !== null"
           class="upload-progress"
           role="progressbar"
-          aria-label="视频上传进度"
+          :aria-label="uploadProgress.label"
           aria-valuemin="0"
           aria-valuemax="100"
           :aria-valuenow="uploadProgress.percent"
@@ -133,10 +91,11 @@
           <button type="button" @click="$emit('cancel')">取消上传</button>
         </div>
       </div>
-
-      <div class="border-glow"></div>
     </div>
 
+    <p v-if="importingHost" class="import-help" role="status">
+      正在后台导入 {{ importingHost }} 的视频，可继续上传本地文件。
+    </p>
     <div v-if="resumeHint && !uploading" class="upload-resume" role="status">
       <span>{{ resumeHint }}</span>
       <button type="button" @click="$emit('resume')">继续上传</button>
@@ -149,6 +108,7 @@ import { ref } from 'vue'
 const videoUrl = defineModel({ type: String, required: true })
 defineProps({
   uploading: Boolean,
+  importingHost: String,
   uploadProgress: { type: Object, required: true },
   cancellable: Boolean,
   resumeHint: String,

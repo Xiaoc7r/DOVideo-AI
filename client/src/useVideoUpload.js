@@ -1,6 +1,6 @@
-import { ref, computed } from 'vue'
-import { apiRequest, captureAuthSession } from './api.js'
-import { importVideo } from '../../extension/lib/linkImport.js'
+import { ref, computed, shallowRef } from 'vue'
+import { captureAuthSession } from './api.js'
+import { useLinkImport } from './useLinkImport.js'
 import {
   abandonUpload,
   formatBytes,
@@ -19,7 +19,17 @@ export function useVideoUpload({
   demo = false,
 }) {
   const file = ref(null)
-  const videoUrl = ref('')
+  // Keep an unauthenticated selection in this tab only. Confirm before transferring any bytes.
+  const pendingFile = shallowRef(null)
+  const clearSelection = () => {
+    pendingFile.value = null
+  }
+  const confirmSelection = async () => {
+    if (!pendingFile.value || uploading.value) return
+    const selected = pendingFile.value
+    clearSelection()
+    await startUpload(selected)
+  }
   const uploading = ref(false)
   const uploadProgress = ref({
     label: '准备上传',
@@ -46,12 +56,13 @@ export function useVideoUpload({
       showMsg('已有上传任务在进行，请等当前任务结束', true)
       return
     }
+    if (!selectedFile) return
     if (!currentUser.value) {
-      showMsg('⚠️ 权限受限：请先登录系统', true)
+      pendingFile.value = selectedFile
       openAuthModal()
       return
     }
-    if (!selectedFile) return
+    clearSelection()
     const invalid = validateVideoFile(selectedFile)
     if (invalid) {
       showMsg(`⚠️ ${invalid}`, true)
@@ -61,7 +72,6 @@ export function useVideoUpload({
       showMsg(`一次只处理一个视频，已选择 ${selectedFile.name}，其余 ${extraFileCount} 个已忽略`)
     }
     file.value = selectedFile
-    videoUrl.value = ''
     await uploadFile()
   }
 
@@ -76,6 +86,16 @@ export function useVideoUpload({
   }
 
   const applyUploadProgress = (progress) => {
+    if (progress.phase === 'checking') {
+      uploadProgress.value = {
+        ...uploadProgress.value,
+        phase: progress.phase,
+        label: progress.percent === 100 ? '正在确认续传进度' : '正在校验本地文件',
+        percent: progress.percent,
+        detail: formatBytes(progress.checkedBytes) + ' / ' + formatBytes(progress.totalBytes),
+      }
+      return
+    }
     lastUploadProgress = progress
     const merging = progress.phase === 'merging'
     const detail = [`${formatBytes(progress.uploadedBytes)} / ${formatBytes(progress.totalBytes)}`]
@@ -144,7 +164,7 @@ export function useVideoUpload({
       if (!isCurrentUpload()) return
       resumableFile.value = null
       showMsg(`✅ ${target.name} 上传完成`)
-      await fetchList({ notify: true })
+      await fetchList()
       if (!isCurrentUpload()) return
       openAgent(uploadedMedia)
     } catch (error) {
@@ -203,85 +223,22 @@ export function useVideoUpload({
     showMsg('已清除保留的上传进度，下次将从头开始')
   }
 
-  const handleUrlUpload = async () => {
-    const normalizedUrl = videoUrl.value.trim()
-    if (!normalizedUrl) return
-    if (uploading.value) {
-      showMsg('已有上传任务在进行，请等当前任务结束', true)
-      return
-    }
-    if (demo) {
-      videoUrl.value = ''
-      showMsg('演示模式：已模拟完成链接解析')
-      return
-    }
-
-    if (!currentUser.value) {
-      showMsg('⚠️ 权限受限：请先登录系统', true)
-      openAuthModal()
-      return
-    }
-
-    let parsedUrl
-    try {
-      parsedUrl = new URL(normalizedUrl)
-    } catch {
-      parsedUrl = null
-    }
-    if (!parsedUrl || !['http:', 'https:'].includes(parsedUrl.protocol)) {
-      showMsg('⚠️ 请输入合法的 http/https 链接', true)
-      return
-    }
-
-    uploading.value = true
-    const requestVersion = ++uploadRequestVersion
-    const isCurrentSession = captureAuthSession()
-    const isCurrentUpload = () => requestVersion === uploadRequestVersion && isCurrentSession()
-    uploadProgress.value = {
-      label: '正在解析视频链接',
-      filename: parsedUrl.hostname,
-      percent: null,
-      detail: '服务端正在拉取源视频，时长取决于源站速度',
-      warning: '',
-    }
-    showMsg('正在解析链接并极速下载 (低码率模式)...')
-
-    const formData = new FormData()
-    formData.append('url', normalizedUrl)
-
-    try {
-      const uploadedMedia = await importVideo(
-        async (path, options) => {
-          const res = await apiRequest(path, options)
-          if (!res.ok) throw new Error(await res.text())
-          return await res.json()
-        },
-        formData,
-        isCurrentUpload,
-      )
-      if (!isCurrentUpload()) return
-
-      showMsg('✅ 链接资源已入库')
-      videoUrl.value = ''
-      await fetchList({ notify: true })
-      if (!isCurrentUpload()) return
-      openAgent(uploadedMedia)
-    } catch (error) {
-      if (!isCurrentUpload()) return
-      console.error(error)
-      let errMsg = error.message
-      if (errMsg.includes('Unsupported URL')) errMsg = '不支持该平台链接'
-      showMsg('❌ 解析失败: ' + errMsg, true)
-    } finally {
-      if (isCurrentUpload()) uploading.value = false
-    }
-  }
+  const { videoUrl, importingHost, handleUrlUpload, resetLinkImport } = useLinkImport({
+    currentUser,
+    showMsg,
+    openAuthModal,
+    fetchList,
+    openAgent,
+    uploading,
+    demo,
+  })
 
   function resetUpload() {
+    clearSelection()
     uploadRequestVersion += 1
     uploadAbort.value?.abort()
     uploadAbort.value = null
-    videoUrl.value = ''
+    resetLinkImport()
     file.value = null
     resumableFile.value = null
     resumableChunks.value = { done: 0, total: 0 }
@@ -297,10 +254,14 @@ export function useVideoUpload({
   }
   return {
     videoUrl,
+    importingHost,
     uploading,
     uploadProgress,
     resumeHint,
     uploadAbort,
+    pendingFile,
+    clearSelection,
+    confirmSelection,
     startUpload,
     cancelUpload,
     resumeUpload,

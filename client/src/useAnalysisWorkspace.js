@@ -1,6 +1,14 @@
 import { computed, ref, watch } from 'vue'
 import { API_BASE, apiRequest, captureAuthSession } from './api.js'
-import { DEMO_EVALUATION, DEMO_ITEM, DEMO_PLAN, DEMO_RESULT, DEMO_TRACE } from './demoData.js'
+import {
+  DEMO_EVALUATION,
+  DEMO_ITEM,
+  DEMO_PLAN,
+  DEMO_RESULT,
+  DEMO_TRACE,
+  demoMatches,
+  demoAnswer,
+} from './demoData.js'
 
 const DEFAULT_GOAL = '理解视频核心内容，提炼关键结论，并给出带时间戳的证据和可执行建议'
 
@@ -71,6 +79,7 @@ function createSidebarState() {
     editingPlan: false,
     planDraft: [],
     rerunLoading: false,
+    previousReport: null,
   }
 }
 
@@ -78,7 +87,6 @@ export function useAnalysisWorkspace({
   demoMode,
   taskStreams,
   showMessage,
-  refreshMediaList,
   findMediaItem,
   onAnswerAppended = () => {},
 }) {
@@ -119,19 +127,11 @@ export function useAnalysisWorkspace({
   const openSidebar = (type, title) => {
     workspaceVersion += 1
     historyRequestVersion += 1
-    sidebar.value.visible = true
-    sidebar.value.type = type
-    sidebar.value.title = title
-    sidebar.value.loading = true
-    sidebar.value.content = ''
-    sidebar.value.error = ''
-    sidebar.value.statusMessage = ''
-    sidebar.value.streamOffline = false
-    sidebar.value.streamRetry = 0
+    sidebar.value = { ...createSidebarState(), visible: true, type, title, loading: true }
   }
 
   const closeSidebar = () => {
-    if (sidebar.value.type === 'ai' && sidebar.value.mediaId) {
+    if (!demoMode && sidebar.value.type === 'ai' && sidebar.value.mediaId) {
       // goal 与 mode 一起持久化:二者共同决定任务身份,重开时必须成对恢复,
       // 否则会用错模式去查状态,导致"上次的非通用分析结果查不到"。
       saveGoalDraft(sidebar.value.mediaId, sidebar.value.goal)
@@ -143,6 +143,14 @@ export function useAnalysisWorkspace({
     sidebar.value.visible = false
   }
 
+  // Even an edit followed by undo invalidates the in-flight history snapshot.
+  watch(
+    () => [sidebar.value.goal, sidebar.value.analysisMode],
+    () => {
+      if (sidebar.value.mode === 'compose') historyRequestVersion++
+    },
+    { flush: 'sync' },
+  )
   const loadPlayback = async (id) => {
     const panel = sidebar.value
     const isCurrentSession = captureAuthSession()
@@ -272,7 +280,6 @@ export function useAnalysisWorkspace({
         if (!isCurrentSession() || signal?.aborted) return
         if (status.state === 'COMPLETED') {
           await finish(status.result || (type === 'ai' ? '分析完成' : ''), false, signal)
-          if (isCurrentSession()) void refreshMediaList()
         } else if (status.state === 'FAILED') {
           await finish(status.message || '任务执行失败', true, signal, status.result)
         }
@@ -412,12 +419,12 @@ export function useAnalysisWorkspace({
 
   const openAgent = async (item) => {
     workspaceVersion += 1
-    const historyVersion = ++historyRequestVersion
+    historyRequestVersion++
     const isCurrent = captureWorkspace()
     evidenceRequestVersion += 1
-    const goal = loadGoalDraft(item.id)
+    const goal = demoMode ? DEFAULT_GOAL : loadGoalDraft(item.id)
     // 恢复上次使用的模式,与 goal 一起构成任务身份;缺省为通用模式。
-    const analysisMode = loadModeDraft(item.id)
+    const analysisMode = demoMode ? 'LEARNING' : loadModeDraft(item.id)
     sidebar.value = {
       ...createSidebarState(),
       visible: true,
@@ -426,7 +433,11 @@ export function useAnalysisWorkspace({
       goal,
       analysisMode,
     }
-    if (demoMode) return
+    const historyVersion = historyRequestVersion
+    if (demoMode) {
+      sidebar.value.playbackUrl = '/tree-lesson.webm'
+      return
+    }
 
     loadPlayback(item.id)
     try {
@@ -506,6 +517,7 @@ export function useAnalysisWorkspace({
   const submitAgent = async () => {
     const goal = sidebar.value.goal.trim()
     if (!goal || sidebar.value.loading) return
+    sidebar.value.previousReport = null
     historyRequestVersion += 1
     workspaceVersion += 1
     metadataRequestVersion += 1
@@ -518,7 +530,7 @@ export function useAnalysisWorkspace({
     // 后端、SSE scope 与异步回调必须使用同一份归一化目标，否则前后空格会让当前任务判定失配。
     sidebar.value.goal = goal
     sidebar.value.error = ''
-    saveGoalDraft(mediaId, goal)
+    if (!demoMode) saveGoalDraft(mediaId, goal)
     Object.assign(sidebar.value, {
       plan: null,
       trace: null,
@@ -573,11 +585,28 @@ export function useAnalysisWorkspace({
   }
 
   const startNewAnalysis = () => {
-    historyRequestVersion += 1
-    workspaceVersion += 1
-    sidebar.value.mode = 'compose'
-    sidebar.value.loading = false
-    sidebar.value.error = ''
+    const panel = sidebar.value
+    if (panel.loading || panel.rerunLoading || panel.mode !== 'result') return
+    historyRequestVersion++
+    workspaceVersion++
+    metadataRequestVersion++
+    evidenceRequestVersion++
+    panel.previousReport = {
+      goal: panel.goal,
+      analysisMode: panel.analysisMode,
+      error: panel.error,
+    }
+    panel.followUpLoading = false
+    panel.feedbackLoading = false
+    panel.evidenceLoading = false
+    panel.mode = 'compose'
+    panel.error = ''
+  }
+
+  const cancelNewAnalysis = () => {
+    const panel = sidebar.value
+    if (!panel.previousReport || panel.mode !== 'compose') return
+    Object.assign(panel, panel.previousReport, { previousReport: null, mode: 'result' })
   }
 
   const startPlanEdit = () => {
@@ -680,7 +709,7 @@ export function useAnalysisWorkspace({
     )
       return
     if (demoMode) {
-      sidebar.value.content += `\n\n## 追问\n${question}\n\n根据 08:42 的讲解，迭代写法使用显式栈保存待访问节点，时间复杂度仍为 O(n)，额外空间复杂度为 O(h)。`
+      sidebar.value.content += `\n\n## 追问\n${question}\n\n${demoAnswer(question)}`
       if (sidebar.value.followUp.trim() === question) sidebar.value.followUp = ''
       onAnswerAppended()
       return
@@ -728,18 +757,10 @@ export function useAnalysisWorkspace({
     sidebar.value.evidenceResults = []
     try {
       if (demoMode) {
-        const demoResults = [
-          {
-            startMs: 522000,
-            endMs: 582000,
-            source: 'ASR+OCR',
-            snippet: '迭代遍历使用显式栈保存待访问节点，画面展示了前序遍历顺序。',
-            transcript: '迭代遍历使用显式栈保存待访问节点。',
-            ocrTexts: ['前序遍历：根节点、左子树、右子树'],
-          },
-        ]
         if (canApply()) {
-          sidebar.value.evidenceResults = demoResults
+          sidebar.value.evidenceResults = demoMatches(query)
+          if (!sidebar.value.evidenceResults.length)
+            sidebar.value.evidenceError = '示例中未找到匹配内容，试试“遍历”或“递归”'
         }
         return
       }
@@ -803,6 +824,11 @@ export function useAnalysisWorkspace({
   }
 
   const retryPlayback = () => {
+    if (demoMode) {
+      sidebar.value.playbackError = ''
+      sidebar.value.playbackUrl = '/tree-lesson.webm'
+      return
+    }
     if (sidebar.value.mediaId && !sidebar.value.playbackLoading) {
       loadPlayback(sidebar.value.mediaId)
     }
@@ -824,6 +850,10 @@ export function useAnalysisWorkspace({
 
   const discardMediaWorkspace = (mediaId) => {
     taskStreams.stopMedia(mediaId)
+    if (demoMode) {
+      resetWorkspace()
+      return
+    }
     try {
       localStorage.removeItem(goalDraftKey(mediaId))
       localStorage.removeItem(modeDraftKey(mediaId))
@@ -843,6 +873,7 @@ export function useAnalysisWorkspace({
     openAgent,
     submitAgent,
     startNewAnalysis,
+    cancelNewAnalysis,
     showDemoResult,
     startPlanEdit,
     cancelPlanEdit,

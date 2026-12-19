@@ -29,7 +29,6 @@ function setup() {
     demoMode: false,
     taskStreams: { has: () => false, start: (...args) => starts.push(args), stopMedia() {} },
     showMessage() {},
-    refreshMediaList: async () => {},
     findMediaItem: () => item,
   })
   return { ...workspace, starts }
@@ -219,4 +218,82 @@ test('follow-up uses JSON and preserves a newer draft', async () => {
   await request
   assert.equal(w.sidebar.value.followUp, '第二问')
   assert.match(w.sidebar.value.content, /第一答/)
+})
+
+test('undoing a draft edit does not re-enable a late history response', async () => {
+  const history = deferred()
+  globalThis.fetch = async (url) =>
+    url.startsWith('/analysis/analysis-status') ? history.promise : json(null)
+  const w = setup()
+  const opening = w.openAgent(item)
+  const panel = w.sidebar.value
+  const before = panel.goal
+  panel.goal = 'another question'
+  panel.goal = before
+  history.resolve(json({ state: 'COMPLETED', result: 'stale' }))
+  await opening
+  assert.equal(panel.mode, 'compose')
+  assert.equal(panel.content, '')
+})
+
+test('cancel a new goal restores the same report without submitting or reviving old requests', async () => {
+  const question = deferred()
+  globalThis.fetch = () => question.promise
+  const w = setup()
+  const panel = w.sidebar.value
+  Object.assign(panel, {
+    visible: true,
+    mediaId: 7,
+    mode: 'result',
+    content: 'my report',
+    goal: 'goal',
+    analysisMode: 'LEARNING',
+    followUp: 'question',
+  })
+  const pending = w.submitFollowUp()
+  assert.equal(panel.followUpLoading, true)
+  w.startNewAnalysis()
+  assert.equal(panel.followUpLoading, false)
+  panel.goal = 'different'
+  panel.analysisMode = 'GENERAL'
+  w.cancelNewAnalysis()
+  question.resolve(json('late answer'))
+  await pending
+  assert.equal(panel.content, 'my report')
+  assert.equal(panel.mode, 'result')
+  assert.equal(panel.goal, 'goal')
+  assert.equal(panel.analysisMode, 'LEARNING')
+  assert.equal(panel.previousReport, null)
+  assert.equal(w.starts.length, 0)
+})
+
+test('demo never reads or replaces private drafts and leaves no agent data on text view', async (t) => {
+  const w = useAnalysisWorkspace({
+    demoMode: true,
+    findMediaItem: () => ({ ...item, transcriptText: '文字' }),
+    taskStreams: { has: () => false },
+    showMessage() {},
+  })
+  const read = t.mock.method(localStorage, 'getItem', (key) =>
+    key === 'authToken' ? 'token' : 'private',
+  )
+  const write = t.mock.method(localStorage, 'setItem')
+  const network = t.mock.method(globalThis, 'fetch', () => {
+    throw new Error('demo should stay offline')
+  })
+  await w.openAgent(item)
+  w.showDemoResult()
+  assert.notEqual(w.sidebar.value.goal, 'private')
+  assert.match(w.sidebar.value.playbackUrl, /webm/)
+  w.closeSidebar()
+  await w.transcribe(item.id)
+  assert.equal(w.sidebar.value.content, '文字')
+  assert.equal(w.sidebar.value.type, 'text')
+  assert.ok(!w.sidebar.value.playbackUrl && !w.sidebar.value.plan)
+  assert.equal(
+    read.mock.calls.some((c) => c.arguments[0] !== 'authToken'),
+    false,
+  )
+  assert.equal(write.mock.callCount(), 0)
+  assert.equal(network.mock.callCount(), 0)
 })

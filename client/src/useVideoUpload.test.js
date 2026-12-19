@@ -47,10 +47,12 @@ test('a previous session cannot complete after reset', async (t) => {
   t.mock.method(globalThis, 'fetch', () => pending.promise)
   upload.videoUrl.value = 'https://example.org/test'
   const done = upload.handleUrlUpload()
-  assert.equal(upload.uploading.value, true)
+  assert.equal(upload.importingHost.value, 'example.org')
+  assert.equal(upload.uploading.value, false)
   await upload.handleUrlUpload()
   assert.equal(globalThis.fetch.mock.calls.length, 1)
   upload.resetUpload()
+  assert.equal(upload.importingHost.value, '')
   pending.resolve(Response.json({ code: 0, data: { media: { id: 9 } } }))
   await done
   assert.equal(upload.log.includes('refresh'), false)
@@ -58,4 +60,30 @@ test('a previous session cannot complete after reset', async (t) => {
   assert.equal(upload.videoUrl.value, '')
   assert.equal(upload.uploadProgress.value.filename, '')
   assert.equal(upload.uploading.value, false)
+})
+
+test('guest file waits for confirmation and cancel drops the in-memory reference', async () => {
+  const currentUser = ref(null)
+  const events = []
+  const upload = useVideoUpload({
+    currentUser,
+    demo: true,
+    openAuthModal: () => events.push('login'),
+    showMsg: (m) => events.push(m),
+  })
+  const video = new File(['abc'], 'guest.webm')
+  await upload.startUpload(video)
+  assert.equal(upload.pendingFile.value, video)
+  currentUser.value = { id: 5 }
+  assert.deepEqual(events, ['login'])
+  upload.clearSelection()
+  await upload.confirmSelection()
+  assert.deepEqual(events, ['login'])
+  assert.equal(upload.pendingFile.value, null)
+  currentUser.value = null
+  await upload.startUpload(video)
+  currentUser.value = { id: 5 }
+  await upload.confirmSelection()
+  assert.equal(upload.pendingFile.value, null)
+  assert.match(events.at(-1), /模拟完成/)
 })

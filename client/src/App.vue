@@ -1,501 +1,212 @@
 <template>
   <div class="app-stage">
-    <div class="ambient-noise"></div>
-    <div class="ambient-glow"></div>
-
-    <header class="navbar">
-      <div class="nav-content">
-        <div class="brand">
-          <span class="brand-do">DO</span>
-          <span class="brand-video">Video</span>
-          <span class="beta-badge">PRO</span>
-        </div>
-
-        <div class="nav-controls">
-          <button v-if="!currentUser" class="auth-btn" @click="openAuthModal">
-            <span class="btn-icon">
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
-                <circle cx="12" cy="7" r="4"></circle>
-              </svg>
-            </span>
-            登录 / 注册
-          </button>
-
-          <div v-else class="user-profile">
-            <span class="user-name">:: {{ currentUser.nickname }} ::</span>
-            <button class="logout-btn" @click="logout" title="退出登录" aria-label="退出登录">
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-              >
-                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-                <polyline points="16 17 21 12 16 7"></polyline>
-                <line x1="21" y1="12" x2="9" y2="12"></line>
-              </svg>
-            </button>
-          </div>
-
-          <div
-            class="status-pill"
-            :class="{ 'is-active': uploading }"
-            role="status"
-            aria-live="polite"
+    <div :inert="overlayOpen">
+      <header class="navbar">
+        <div class="nav-content">
+          <a class="brand" :href="DEMO_MODE ? './' : '#workspace'" aria-label="DOVideo 首页"
+            ><img width="36" height="36" src="/dovideo.svg" alt="" /><strong>DOVideo</strong
+            ><span>AI</span></a
           >
-            <div class="status-dot"></div>
-            <span class="status-text">{{ systemStatusText }}</span>
-          </div>
-        </div>
-      </div>
-    </header>
-
-    <main class="main-container">
-      <section class="hero-section">
-        <h1 class="slogan-main">DECODE YOUR VIDEO</h1>
-        <p class="slogan-sub">影视重构 · 算力赋能</p>
-
-        <UploadPanel
-          v-model="videoUrl"
-          :uploading="uploading"
-          :upload-progress="uploadProgress"
-          :cancellable="!!uploadAbort"
-          :resume-hint="resumeHint"
-          @select="startUpload"
-          @import-url="handleUrlUpload"
-          @cancel="cancelUpload"
-          @resume="resumeUpload"
-          @discard="discardResumableUpload"
-        />
-        <transition name="toast-pop">
-          <div
-            v-if="message"
-            class="notification-bar"
-            :class="{ error: messageIsError }"
-            :role="messageIsError ? 'alert' : 'status'"
-            :aria-live="messageIsError ? 'assertive' : 'polite'"
-            :title="messageIsError ? '点击关闭这条提示' : null"
-            @click="dismissMessage"
-          >
-            {{ message }}
-          </div>
-        </transition>
-      </section>
-
-      <button v-if="audioDownload" class="cyber-btn" @click="audioDownload.abort()">
-        取消音频下载 {{ audioBytes ? formatBytes(audioBytes) : '' }}
-      </button>
-      <section v-if="list.length > 0 || searchQuery" class="workspace-section">
-        <div class="section-header">
-          <div class="library-title">
-            <h3>视频资料库</h3>
-            <div class="count-chip">已加载 {{ list.length }} 个视频</div>
-          </div>
-          <label class="library-search">
-            <svg
-              width="17"
-              height="17"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
+          <div class="nav-controls">
+            <span
+              v-if="isOffline || uploading || importingHost || activeTasks.length"
+              class="status-pill"
+              role="status"
+              >{{ systemStatusText }}</span
             >
-              <circle cx="11" cy="11" r="8"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-            </svg>
-            <input
-              v-model="searchQuery"
-              type="search"
-              placeholder="搜索视频名称"
-              aria-label="搜索视频名称"
-            />
-          </label>
+            <a v-if="DEMO_MODE" class="exit-demo" href="./"
+              >退出示例 <Icon name="next" :size="16"
+            /></a>
+            <template v-else>
+              <a href="?demo" class="example-link"><Icon name="play" :size="15" />体验示例</a>
+              <button v-if="!currentUser" class="auth-btn" @click="openAuthModal">
+                登录 / 注册
+              </button>
+              <div v-else class="user-profile">
+                <span class="user-name">{{ currentUser.nickname || currentUser.username }}</span>
+                <button class="logout-btn" @click="logout" title="退出登录" aria-label="退出登录">
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                  >
+                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                    <polyline points="16 17 21 12 16 7"></polyline>
+                    <line x1="21" y1="12" x2="9" y2="12"></line>
+                  </svg>
+                </button>
+              </div>
+            </template>
+          </div>
         </div>
-        <div class="card-grid">
-          <MediaCard
-            v-for="item in visibleList"
-            :key="item.id"
-            :item="item"
-            :task="activeTaskByMedia.get(String(item.id))"
-            :deleting="deletingId === item.id"
-            @delete="deleteItem"
-            @download="downloadAudio"
-            @transcribe="transcribe"
-            @analyze="openAgent"
+      </header>
+      <main id="workspace" class="main-container" :class="{ guest: !currentUser }">
+        <section v-if="!DEMO_MODE" class="import-section">
+          <div v-if="!currentUser" class="guest-heading">
+            <h1>让长视频有一份<br /><em>能跳转的笔记。</em></h1>
+            <p>提炼要点，点击时间戳回看原片，再继续追问。</p>
+          </div>
+          <h1 v-else>视频工作台</h1>
+          <div v-if="pendingFile && currentUser" class="confirm-file">
+            <span>待上传 · {{ pendingFile.name }}（{{ formatBytes(pendingFile.size) }}）</span>
+            <button @click="clearSelection">取消</button>
+            <button class="primary" @click="confirmSelection">确认上传</button>
+          </div>
+          <UploadPanel
+            v-else
+            v-model="videoUrl"
+            :importing-host="importingHost"
+            :uploading="uploading"
+            :upload-progress="uploadProgress"
+            :cancellable="!!uploadAbort"
+            :resume-hint="resumeHint"
+            @select="startUpload"
+            @import-url="handleUrlUpload"
+            @cancel="cancelUpload"
+            @resume="resumeUpload"
+            @discard="discardResumableUpload"
           />
-        </div>
-        <button
-          v-if="hasMore"
-          class="cyber-btn"
-          type="button"
-          :disabled="listLoading"
-          @click="fetchList({ more: true })"
+          <p v-if="!currentUser" class="import-help">
+            支持 MP4、MOV、MKV、AVI、WebM、M4V，登录后上传。
+          </p>
+        </section>
+        <a
+          v-if="!currentUser"
+          class="preview-link"
+          href="?demo"
+          aria-label="查看二叉树遍历示例报告"
         >
-          加载更多
-        </button>
-        <div v-if="visibleList.length === 0" class="library-empty">
-          <p>没有找到“{{ searchQuery }}”</p>
-          <button type="button" @click="searchQuery = ''">清除搜索</button>
-        </div>
-      </section>
-
-      <div
-        v-if="currentUser && (listError || (!list.length && !searchQuery))"
-        class="library-empty"
-        role="status"
-      >
-        <p>
-          {{
-            listLoading
-              ? '正在加载视频资料库…'
-              : listError || '还没有视频，上传本地文件或粘贴视频链接即可开始分析。'
-          }}
-        </p>
-        <button
-          v-if="listError"
-          type="button"
-          :disabled="listLoading"
-          @click="fetchList({ notify: true })"
-        >
-          重新加载
-        </button>
-      </div>
-
-      <div class="sidebar-backdrop" v-if="sidebar.visible" @click="closeSidebar"></div>
-      <div
-        ref="sidebarPanel"
-        class="sidebar-panel"
-        :class="{ 'is-open': sidebar.visible }"
-        :inert="!sidebar.visible"
-        role="dialog"
-        aria-modal="true"
-        tabindex="-1"
-        :aria-label="sidebar.title || '任务详情'"
-        @keydown="trapPanelFocus($event, sidebarPanel)"
-      >
-        <div class="sidebar-header">
-          <div class="sidebar-title">
-            <span class="icon" v-if="sidebar.type === 'ai'">
-              <svg
-                width="24"
-                height="24"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="M2 12h2"></path>
-                <path d="M20 12h2"></path>
-                <path d="M12 2v2"></path>
-                <path d="M12 20v2"></path>
-                <path d="M20.2 6.47l-1.4 1.4"></path>
-                <path d="M15.9 5.35l-1.4-1.4"></path>
-                <path d="M9 11a3 3 0 1 0 6 0a3 3 0 0 0-6 0"></path>
-              </svg>
-            </span>
-            <span class="icon" v-else>
-              <svg
-                width="24"
-                height="24"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-              </svg>
-            </span>
-            {{ sidebar.title }}
+          <div class="preview-image">
+            <img width="1344" height="756" src="/tree-cover.webp" alt="二叉树遍历示例视频" /><span
+              ><Icon name="play" :size="15" />01:00</span
+            >
           </div>
-          <button class="close-btn" @click="closeSidebar" aria-label="关闭分析面板">×</button>
-        </div>
-        <div ref="sidebarBody" class="sidebar-body">
-          <div v-if="sidebar.type === 'ai'" class="video-evidence">
-            <video
-              v-if="sidebar.playbackUrl"
-              ref="videoPlayer"
-              :src="sidebar.playbackUrl"
-              controls
-              playsinline
-              preload="metadata"
-              @error="handlePlaybackError"
-            ></video>
-            <div v-else-if="sidebar.playbackLoading" class="video-evidence-loading">
-              正在载入原视频...
-            </div>
-            <div v-else-if="sidebar.playbackError" class="video-evidence-error" role="alert">
-              <span>{{ sidebar.playbackError }}</span>
-              <button type="button" @click="retryPlayback">重新加载</button>
-            </div>
-            <p v-if="sidebar.playbackUrl">点击分析结果中的时间戳，可跳转到对应画面</p>
+          <div class="preview-title">
+            <strong>试读一份分析报告</strong><span>无需登录<Icon name="next" :size="18" /></span>
           </div>
-          <div v-if="sidebar.type === 'ai' && sidebar.mode === 'compose'" class="agent-composer">
-            <p class="agent-caption">选择分析模式（决定产物形态）</p>
-            <div class="goal-presets agent-mode-row">
-              <button
-                v-for="m in analysisModes"
-                :key="m.value"
-                :class="{ active: sidebar.analysisMode === m.value }"
-                @click="sidebar.analysisMode = m.value"
-              >
-                <strong>{{ m.title }}</strong>
-                <span>{{ m.description }}</span>
-              </button>
+          <div class="preview-cue">
+            <time>00:24</time>
+            <p>中序遍历为什么能得到有序序列？</p>
+          </div>
+        </a>
+        <button v-if="audioDownload" class="cyber-btn" @click="audioDownload.abort()">
+          取消音频下载 {{ audioBytes ? formatBytes(audioBytes) : '' }}
+        </button>
+        <section v-if="currentUser" class="workspace-section">
+          <div class="section-header">
+            <div class="library-title">
+              <h2>视频资料库</h2>
+              <span v-if="list.length">{{ visibleList.length }}{{ hasMore ? '+' : '' }}</span>
             </div>
-            <p class="agent-caption">告诉 Agent 你希望从视频中得到什么产物</p>
-            <p v-if="sidebar.error" class="inline-error" role="alert">{{ sidebar.error }}</p>
-            <textarea
-              v-model="sidebar.goal"
-              aria-label="分析目标"
-              maxlength="500"
-              placeholder="例如：梳理核心观点，给出带时间戳的证据和可执行建议（Ctrl / ⌘ + Enter 提交）"
-              @keydown.ctrl.enter.prevent="submitAgent"
-              @keydown.meta.enter.prevent="submitAgent"
-            ></textarea>
-            <p v-if="sidebar.goal.length > 400" class="field-counter">
-              已输入 {{ sidebar.goal.length }} / 500 字
+            <label class="library-search"
+              ><Icon name="search" :size="16" /><input
+                v-model="searchQuery"
+                type="search"
+                placeholder="搜索视频名称"
+                aria-label="搜索视频名称"
+            /></label>
+          </div>
+          <div class="card-grid">
+            <MediaCard
+              v-for="item in visibleList"
+              :key="item.id"
+              :item="item"
+              :task="activeTaskByMedia.get(String(item.id))"
+              :deleting="deletingId === item.id"
+              @delete="deleteItem"
+              @download="downloadAudio"
+              @transcribe="transcribe"
+              @analyze="openAgent"
+            />
+          </div>
+          <div v-if="listLoading" class="library-empty" role="status">正在加载视频…</div>
+          <div v-else-if="listError" class="library-empty" role="alert">
+            <p>{{ listError }}</p>
+            <button @click="retryList">重新加载</button>
+          </div>
+          <div v-else-if="!visibleList.length" class="library-empty" role="status">
+            <template v-if="searchQuery.trim()"
+              ><p>没有找到“{{ searchQuery.trim() }}”</p>
+              <button @click="searchQuery = ''">清除搜索</button></template
+            >
+            <p v-else>
+              这里还没有视频。{{
+                DEMO_MODE ? '刷新页面可恢复示例。' : '上传文件或粘贴链接即可开始分析。'
+              }}
             </p>
-            <div class="goal-presets">
-              <button
-                v-for="preset in goalPresets"
-                :key="preset.title"
-                :class="{ active: sidebar.goal === preset.prompt }"
-                @click="sidebar.goal = preset.prompt"
-              >
-                <strong>{{ preset.title }}</strong>
-                <span>{{ preset.description }}</span>
-              </button>
-            </div>
-            <button class="agent-run-btn" :disabled="!sidebar.goal.trim()" @click="submitAgent">
-              {{ sidebar.error ? '重新分析' : '开始分析' }}
-            </button>
           </div>
-
-          <div v-else-if="sidebar.loading" class="agent-running">
-            <div class="loading-state">
-              <div class="quantum-loader small"></div>
-              <p aria-live="polite">{{ loadingHeadline }}</p>
-              <p v-if="sidebar.streamOffline" class="stream-offline" role="status">
-                连接中断，正在自动重连（第 {{ sidebar.streamRetry }} 次）· 任务仍在服务端继续
-              </p>
-              <p class="loading-hint">可以关闭本面板，任务会在后台继续，完成后会通知你</p>
-            </div>
-            <div v-if="sidebar.plan?.tasks?.length" class="agent-meta-block">
-              <span class="meta-label">任务计划</span>
-              <ol>
-                <li v-for="task in sidebar.plan.tasks" :key="task">{{ task }}</li>
-              </ol>
-            </div>
-            <AgentDiagnostics title="已完成阶段" :trace-stages="traceStages" />
-          </div>
-
-          <div v-else>
-            <div v-if="sidebar.type === 'ai'">
-              <p v-if="sidebar.error" class="inline-error" role="alert">{{ sidebar.error }}</p>
-              <div class="result-actions">
-                <button type="button" @click="startNewAnalysis">更换产物</button>
-                <button type="button" :disabled="!sidebar.content" @click="copyResult">
-                  复制结果
-                </button>
-                <button type="button" :disabled="!sidebar.content" @click="downloadResult">
-                  导出 Markdown
-                </button>
-              </div>
-              <div class="evidence-search">
-                <div class="evidence-search-form">
-                  <input
-                    v-model="sidebar.evidenceQuery"
-                    aria-label="视频证据检索"
-                    maxlength="500"
-                    placeholder="定位 PPT、字幕、代码或某段讲解"
-                    @keyup.enter="searchEvidence"
-                  />
-                  <button
-                    type="button"
-                    :disabled="sidebar.evidenceLoading || !sidebar.evidenceQuery.trim()"
-                    @click="searchEvidence"
-                  >
-                    {{ sidebar.evidenceLoading ? '检索中' : '定位证据' }}
-                  </button>
-                </div>
-                <p v-if="sidebar.evidenceError" class="evidence-search-error" aria-live="polite">
-                  {{ sidebar.evidenceError }}
-                </p>
-                <div
-                  v-if="sidebar.evidenceResults.length"
-                  class="evidence-search-results"
-                  aria-live="polite"
-                >
-                  <button
-                    v-for="hit in sidebar.evidenceResults"
-                    :key="`${hit.startMs}-${hit.endMs}`"
-                    type="button"
-                    :title="hit.snippet || '该时间段暂无可展示文本'"
-                    @click="focusEvidence(hit)"
-                  >
-                    <strong>{{ formatEvidenceTime(hit.startMs) }}</strong>
-                    <small>{{ hit.source || '视频证据' }}</small>
-                    <span>{{ hit.snippet || '该时间段暂无可展示文本' }}</span>
-                    <span v-if="hit.expanded" class="evidence-full">{{ hit.expanded }}</span>
-                  </button>
-                </div>
-              </div>
-              <MarkdownContent :content="sidebar.content" @click="seekEvidence" />
-              <details
-                v-if="sidebar.plan?.tasks?.length || traceStages.length"
-                class="agent-inspector"
-              >
-                <summary>分析详情</summary>
-                <div class="agent-inspector-content">
-                  <div v-if="sidebar.plan?.tasks?.length" class="agent-meta-block">
-                    <span class="meta-label">Planner 任务</span>
-                    <div v-if="sidebar.editingPlan" class="plan-editor">
-                      <div
-                        v-for="(_, index) in sidebar.planDraft"
-                        :key="index"
-                        class="plan-editor-row"
-                      >
-                        <input
-                          v-model="sidebar.planDraft[index]"
-                          maxlength="500"
-                          :aria-label="`任务 ${index + 1}`"
-                        />
-                        <button type="button" title="删除任务" @click="removePlanTask(index)">
-                          ×
-                        </button>
-                      </div>
-                      <button
-                        v-if="sidebar.planDraft.length < 5"
-                        type="button"
-                        @click="addPlanTask"
-                      >
-                        添加任务
-                      </button>
-                      <div class="plan-editor-actions">
-                        <button type="button" @click="cancelPlanEdit">取消</button>
-                        <button
-                          type="button"
-                          :disabled="sidebar.rerunLoading"
-                          @click="rerunWithPlan"
-                        >
-                          {{ sidebar.rerunLoading ? '提交中' : '按新计划重跑' }}
-                        </button>
-                      </div>
-                    </div>
-                    <template v-else>
-                      <ol>
-                        <li v-for="task in sidebar.plan.tasks" :key="task">{{ task }}</li>
-                      </ol>
-                      <button type="button" class="plan-edit-trigger" @click="startPlanEdit">
-                        调整计划
-                      </button>
-                    </template>
-                  </div>
-                  <AgentDiagnostics :trace-stages="traceStages" :evaluation="sidebar.evaluation" />
-                </div>
-              </details>
-              <div class="follow-up-box">
-                <textarea
-                  v-model="sidebar.followUp"
-                  aria-label="基于视频继续追问"
-                  maxlength="500"
-                  placeholder="基于视频继续追问...（Ctrl / ⌘ + Enter 发送）"
-                  @keydown.ctrl.enter.prevent="submitFollowUp"
-                  @keydown.meta.enter.prevent="submitFollowUp"
-                ></textarea>
-                <button
-                  :disabled="sidebar.followUpLoading || !sidebar.followUp.trim()"
-                  @click="submitFollowUp"
-                >
-                  {{ sidebar.followUpLoading ? '分析中' : '追问' }}
-                </button>
-              </div>
-              <div class="feedback-row">
-                <span>这个结果有帮助吗？</span>
-                <button
-                  :disabled="sidebar.feedbackLoading"
-                  :class="{ active: sidebar.feedback === 1 }"
-                  :aria-pressed="sidebar.feedback === 1"
-                  @click="sendFeedback(1)"
-                  title="有帮助"
-                >
-                  赞
-                </button>
-                <button
-                  :disabled="sidebar.feedbackLoading"
-                  :class="{ active: sidebar.feedback === -1 }"
-                  :aria-pressed="sidebar.feedback === -1"
-                  @click="sendFeedback(-1)"
-                  title="需改进"
-                >
-                  踩
-                </button>
-              </div>
-            </div>
-            <div v-else class="text-content">
-              <p v-if="sidebar.error" class="inline-error" role="alert">{{ sidebar.error }}</p>
-              <template v-if="sidebar.content">
-                <div class="result-actions">
-                  <button type="button" @click="copyResult">复制全文</button>
-                  <button type="button" @click="downloadResult">导出文本</button>
-                </div>
-                <p class="text-meta">{{ transcriptMeta }}</p>
-                <pre>{{ sidebar.content }}</pre>
-              </template>
-              <p v-else-if="!sidebar.error" class="text-meta">这个视频还没有可展示的转写文本。</p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <AuthDialog
-        v-if="showAuthModal"
-        v-model="authForm"
-        :auth-mode="authMode"
-        :auth-error="authError"
-        :auth-message="authMessage"
-        :auth-loading="authLoading"
-        :trap-panel-focus="trapPanelFocus"
-        @close="closeAuthModal"
-        @submit="handleAuth"
-        @switch="switchAuthMode()"
-      />
-    </main>
+          <button
+            v-else-if="hasMore"
+            class="load-more"
+            type="button"
+            @click="fetchList({ more: true })"
+          >
+            加载更多
+          </button>
+        </section>
+      </main>
+    </div>
+    <AnalysisPanel
+      v-if="sidebar.visible"
+      ref="analysisPanel"
+      :key="sidebar.type + '-' + sidebar.mediaId"
+      :workspace="workspace"
+      :show-msg="showMsg"
+      :demo="DEMO_MODE"
+      :trap-panel-focus="trapPanelFocus"
+    />
+    <AuthDialog
+      v-if="showAuthModal"
+      v-model="authForm"
+      :pending-name="pendingFile?.name"
+      :auth-mode="authMode"
+      :auth-error="authError"
+      :auth-message="authMessage"
+      :auth-loading="authLoading"
+      :trap-panel-focus="trapPanelFocus"
+      @close="closeAuthModal()"
+      @submit="handleAuth"
+      @switch="switchAuthMode()"
+    />
+    <div
+      v-if="message"
+      class="notification-bar"
+      :class="{ error: messageIsError }"
+      :role="messageIsError ? 'alert' : 'status'"
+    >
+      <span>{{ message }}</span><button
+        v-if="messageIsError"
+        @click="dismissMessage"
+        aria-label="关闭提示"
+      >
+        <Icon name="close" />
+      </button>
+    </div>
   </div>
 </template>
-
 <script setup>
 import { useAudioDownload } from './useAudioDownload.js'
 import { formatBytes } from './chunkUpload.js'
 import UploadPanel from './components/UploadPanel.vue'
-import AgentDiagnostics from './components/AgentDiagnostics.vue'
 import { useVideoUpload } from './useVideoUpload.js'
 import AuthDialog from './components/AuthDialog.vue'
-import { computed, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
+import {
+  computed,
+  defineAsyncComponent,
+  h,
+  nextTick,
+  ref,
+  watch,
+  onMounted,
+  onUnmounted,
+} from 'vue'
 import { apiRequest, captureAuthSession, clearAuthToken, hasAuthToken, setAuthToken } from './api'
 import { DEMO_ITEM } from './demoData'
-import MarkdownContent from './components/MarkdownContent.vue'
+import Icon from './components/Icon.vue'
+import { useMediaLibrary } from './useMediaLibrary.js'
 import { createTaskStreams } from './taskEvents'
 import { useAnalysisWorkspace } from './useAnalysisWorkspace'
 import MediaCard from './components/MediaCard.vue'
@@ -505,25 +216,22 @@ const DEMO_MODE = new URLSearchParams(window.location.search).has('demo')
 const MESSAGE_TIMEOUT_MS = 4000
 const message = ref('')
 const messageIsError = ref(false)
-const list = ref([])
-const listLoading = ref(false)
-const listError = ref('')
-let listRequestVersion = 0
 let authRequestVersion = 0
-const searchQuery = ref('')
-const videoPlayer = ref(null)
-const sidebarPanel = ref(null)
-const sidebarBody = ref(null)
-
+const analysisPanel = ref(null)
+// The library remains available if a stale tab cannot fetch the new analysis bundle.
+const panelNotice = (text) => () =>
+  h('div', { class: 'panel-notice', role: 'status' }, [
+    h('p', text),
+    h('button', { type: 'button', onClick: () => closeSidebar() }, '返回工作台'),
+  ])
+const AnalysisPanel = defineAsyncComponent({
+  loader: () => import('./components/AnalysisPanel.vue'),
+  loadingComponent: panelNotice('正在打开分析面板…'),
+  errorComponent: panelNotice('分析面板加载失败，请检查网络或刷新页面后重试。'),
+})
 const deletingId = ref(null)
 const isOffline = ref(typeof navigator !== 'undefined' && navigator.onLine === false)
 const activeTasks = ref([])
-const elapsedSeconds = ref(0)
-const visibleList = computed(() => {
-  const query = searchQuery.value.trim().toLocaleLowerCase()
-  if (!query) return list.value
-  return list.value.filter((item) => item.filename?.toLocaleLowerCase().includes(query))
-})
 const currentUser = ref(null)
 const showAuthModal = ref(false)
 const authMode = ref('login')
@@ -537,7 +245,7 @@ const taskStreams = createTaskStreams({
   },
 })
 let messageTimer = null
-let elapsedTimer = null
+
 let focusBeforeAuth = null
 let focusBeforeSidebar = null
 
@@ -554,36 +262,51 @@ const activeTaskByMedia = computed(() => {
 const systemStatusText = computed(() => {
   if (isOffline.value) return '网络已断开'
   if (uploading.value) {
+    if (uploadProgress.value.phase === 'checking')
+      return '校验 ' + uploadProgress.value.percent + '%'
     return uploadProgress.value.percent !== null
       ? `上传 ${uploadProgress.value.percent}%`
       : '处理中'
   }
+  if (importingHost.value) return '链接导入中'
   if (activeTasks.value.length) return `后台任务 ${activeTasks.value.length}`
   return '系统就绪'
 })
 
-const elapsedLabel = computed(() => {
-  const total = elapsedSeconds.value
-  if (total < 1) return ''
-  const minutes = String(Math.floor(total / 60)).padStart(2, '0')
-  return `${minutes}:${String(total % 60).padStart(2, '0')}`
+const {
+  list,
+  visibleList,
+  hasMore,
+  listError,
+  listLoading,
+  searchQuery,
+  fetchList,
+  retryList,
+  removeMedia,
+  resetLibrary,
+} = useMediaLibrary(currentUser, DEMO_MODE)
+const workspace = useAnalysisWorkspace({
+  demoMode: DEMO_MODE,
+  taskStreams,
+  showMessage: (...args) => showMsg(...args),
+  findMediaItem: (id) => list.value.find((item) => item.id === id),
+  onAnswerAppended: () => analysisPanel.value?.scrollToLatestAnswer?.(),
 })
-
-const loadingHeadline = computed(() => {
-  const fallback = sidebar.value.type === 'ai' ? 'Agent 正在分析视频证据' : '正在识别视频语音'
-  const headline = sidebar.value.statusMessage || fallback
-  // 用“已等待”而不是“已运行”：接管历史任务时计时是从打开面板算起的。
-  return elapsedLabel.value ? `${headline} · 已等待 ${elapsedLabel.value}` : headline
-})
-
-const transcriptMeta = computed(() => {
-  const length = sidebar.value.content?.length || 0
-  if (!length) return ''
-  return `共 ${length.toLocaleString('zh-CN')} 字`
-})
-
+const {
+  sidebar,
+  transcribe,
+  closeSidebar,
+  openAgent,
+  showDemoResult,
+  resetWorkspace,
+  discardMediaWorkspace,
+} = workspace
 const {
   videoUrl,
+  importingHost,
+  pendingFile,
+  confirmSelection,
+  clearSelection,
   uploading,
   uploadProgress,
   resumeHint,
@@ -598,9 +321,12 @@ const {
   currentUser,
   demo: DEMO_MODE,
   showMsg: (...args) => showMsg(...args),
-  fetchList: (options) => fetchList(options),
+  fetchList,
   openAuthModal: () => openAuthModal(),
-  openAgent: (media) => openAgent(media),
+  openAgent: (media) => {
+    // An upload can finish while the user is reading a different report.
+    if (!sidebar.value.visible && !showAuthModal.value) return openAgent(media)
+  },
 })
 
 /** 成功提示自动消失；错误提示保留到用户点掉，避免关键失败原因 4 秒后就没了。 */
@@ -625,232 +351,9 @@ const dismissMessage = () => {
   messageIsError.value = false
 }
 
-const hasMore = ref(false)
-let searchTimer
-watch(searchQuery, () => {
-  clearTimeout(searchTimer)
-  listRequestVersion++
-  searchTimer = setTimeout(() => fetchList(), 250)
-})
-const fetchList = async ({ notify = false, more = false } = {}) => {
-  const requestVersion = ++listRequestVersion
-  const isCurrentSession = captureAuthSession()
-  const isCurrentRequest = () => requestVersion === listRequestVersion && isCurrentSession()
-  if (DEMO_MODE) return list.value
-  if (!currentUser.value) {
-    list.value = []
-    return list.value
-  }
-  listLoading.value = true
-  listError.value = ''
-  try {
-    // 带时间戳绕开浏览器缓存，避免删除/新增之后列表还是旧的。
-    const params = new URLSearchParams({ limit: '24', query: searchQuery.value.trim() })
-    if (more && list.value.length) params.set('before', String(list.value.at(-1).id))
-    const res = await apiRequest(`/media/list?${params}&_t=${Date.now()}`)
-    if (res.status === 401) return null
-    if (!res.ok) throw new Error('加载视频列表失败')
-    const media = await res.json()
-    if (!isCurrentRequest()) return null
-    hasMore.value = media.length === 24
-    list.value = more ? [...list.value, ...media] : media
-  } catch (error) {
-    if (!isCurrentRequest()) return null
-    console.error(error)
-    listError.value = '视频资料库加载失败，请稍后重试'
-    if (notify) showMsg('视频资料库加载失败，请稍后刷新', true)
-    return null
-  } finally {
-    if (isCurrentRequest()) listLoading.value = false
-  }
-  return list.value
-}
-
-const {
-  sidebar,
-  goalPresets,
-  analysisModes,
-  traceStages,
-  transcribe,
-  closeSidebar,
-  openAgent,
-  submitAgent,
-  startNewAnalysis,
-  showDemoResult,
-  startPlanEdit,
-  cancelPlanEdit,
-  addPlanTask,
-  removePlanTask,
-  rerunWithPlan,
-  submitFollowUp,
-  searchEvidence,
-  sendFeedback,
-  retryPlayback,
-  handlePlaybackError,
-  resetWorkspace,
-  discardMediaWorkspace,
-} = useAnalysisWorkspace({
-  demoMode: DEMO_MODE,
-  taskStreams,
-  showMessage: showMsg,
-  refreshMediaList: fetchList,
-  findMediaItem: (id) => list.value.find((item) => item.id === id),
-  onAnswerAppended: () => scrollToLatestAnswer(),
-})
-
-/** 追问的答案追加在长文末尾，主动滚过去，否则用户会以为“点了没反应”。 */
-const scrollToLatestAnswer = async () => {
-  await nextTick()
-  const container = sidebarBody.value?.querySelector('.markdown-content')
-  if (!container) return
-  const headings = container.querySelectorAll('h2, h3')
-  const anchor = headings.length ? headings[headings.length - 1] : container.lastElementChild
-  anchor?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-}
-
-let pendingSeek
-const seekVideo = (seconds) => {
-  pendingSeek?.abort()
-  if (!Number.isFinite(seconds)) return
-  const player = videoPlayer.value
-  if (!player) {
-    if (sidebar.value.playbackError) {
-      showMsg('原视频加载失败，无法跳转，可先点“重新加载”', true)
-    } else if (sidebar.value.playbackLoading) {
-      showMsg('原视频还在载入，稍等一下再点这个时间戳')
-    } else {
-      showMsg('这个视频暂时没有可播放的原片，无法跳转', true)
-    }
-    return
-  }
-  if (player.readyState === 0) {
-    pendingSeek = new AbortController()
-    const mediaId = sidebar.value.mediaId
-    player.addEventListener(
-      'loadedmetadata',
-      () => {
-        if (player === videoPlayer.value && mediaId === sidebar.value.mediaId) seekVideo(seconds)
-      },
-      { once: true, signal: pendingSeek.signal },
-    )
-    return
-  }
-  const duration = player.duration
-  const maxTime = Number.isFinite(duration) ? Math.max(0, duration - 0.1) : Number.MAX_SAFE_INTEGER
-  player.currentTime = Math.min(Math.max(0, seconds), maxTime)
-  player.play().catch(() => {})
-  player.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-}
-
-const seekEvidence = (event) => {
-  const link = event.target.closest('a[href^="#video-t="]')
-  if (!link) return
-  event.preventDefault()
-  seekVideo(Number(link.getAttribute('href').split('=')[1]))
-}
-
-const focusEvidence = async (hit) => {
-  seekToEvidence(hit.startMs)
-  if (hit.expanded || hit.fetching) return
-  const id = sidebar.value.mediaId
-  hit.fetching = true
-  try {
-    let detail = hit
-    if (!DEMO_MODE) {
-      const response = await apiRequest(
-        '/analysis/evidence-detail?' + new URLSearchParams({ id, startMs: hit.startMs }),
-      )
-      if (!response.ok) return
-      detail = await response.json()
-    }
-    if (id === sidebar.value.mediaId && sidebar.value.evidenceResults.includes(hit))
-      hit.expanded = [detail.transcript, ...(detail.ocrTexts || [])].filter(Boolean).join('\n')
-  } catch {
-    /* The original snippet remains available offline. */
-  } finally {
-    hit.fetching = false
-  }
-}
-const seekToEvidence = (timestampMs) => seekVideo(Number(timestampMs) / 1000)
-const formatEvidenceTime = (timestampMs) => {
-  const seconds = Math.max(0, Math.floor(Number(timestampMs) / 1000))
-  const hours = Math.floor(seconds / 3600)
-  const minutes = Math.floor((seconds % 3600) / 60)
-  const time = `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
-  return hours ? `${String(hours).padStart(2, '0')}:${time}` : time
-}
-
-/** Clipboard API 在非 HTTPS 环境不可用，这里保留一条降级路径，避免“复制失败”变成死路。 */
-const copyToClipboard = async (text) => {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    // 继续走下面的降级方案。
-  }
-  try {
-    const scratch = document.createElement('textarea')
-    scratch.value = text
-    scratch.setAttribute('readonly', '')
-    scratch.style.position = 'fixed'
-    scratch.style.top = '0'
-    scratch.style.opacity = '0'
-    document.body.appendChild(scratch)
-    scratch.select()
-    const copied = document.execCommand('copy')
-    document.body.removeChild(scratch)
-    return copied
-  } catch {
-    return false
-  }
-}
-
-const copyResult = async () => {
-  const content = sidebar.value.content
-  if (!content) {
-    showMsg('还没有可复制的内容', true)
-    return
-  }
-  const label = sidebar.value.type === 'ai' ? '分析结果' : '转写全文'
-  if (await copyToClipboard(content)) showMsg(`${label}已复制`)
-  else showMsg('复制失败，请手动选中内容后复制', true)
-}
-
-const resultFileBaseName = () => {
-  const title = sidebar.value.title || ''
-  const raw = title.split(' · ').slice(1).join(' · ') || title
-  const cleaned = raw
-    .replace(/\.[^/.]+$/, '')
-    .replace(/[\\/:*?"<>|]/g, '_')
-    .trim()
-  return cleaned || (sidebar.value.type === 'ai' ? 'analysis' : 'transcript')
-}
-
-const downloadResult = () => {
-  const content = sidebar.value.content
-  if (!content) {
-    showMsg('还没有可导出的内容', true)
-    return
-  }
-  const isMarkdown = sidebar.value.type === 'ai'
-  const blob = new Blob([content], {
-    type: isMarkdown ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8',
-  })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `${resultFileBaseName()}.${isMarkdown ? 'md' : 'txt'}`
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-  // 立刻 revoke 在部分浏览器会导致下载拿不到内容，延后一拍更稳。
-  setTimeout(() => URL.revokeObjectURL(url), 0)
-  showMsg(`已导出 ${link.download}`)
-}
-
 const deleteItem = async (item) => {
   if (DEMO_MODE) {
-    list.value = list.value.filter((i) => i.id !== item.id)
+    removeMedia(item.id)
     discardMediaWorkspace(item.id)
     showMsg('演示任务已移除')
     return
@@ -868,10 +371,8 @@ const deleteItem = async (item) => {
     const text = await res.text()
     if (!isCurrentSession()) return
     if (res.ok) {
-      listRequestVersion += 1
-      listLoading.value = false
       showMsg(`已删除 ${item.filename}`)
-      list.value = list.value.filter((i) => i.id !== item.id)
+      removeMedia(item.id)
       discardMediaWorkspace(item.id)
     } else {
       showMsg('❌ ' + text, true)
@@ -896,11 +397,14 @@ const openAuthModal = () => {
   authMessage.value = ''
   authForm.value = { username: '', password: '', nickname: '' }
 }
-const closeAuthModal = () => {
+const closeAuthModal = (keepSelection = false) => {
+  if (!keepSelection) clearSelection()
+  authForm.value.password = ''
   authRequestVersion += 1
   authLoading.value = false
   showAuthModal.value = false
-  restoreFocus(focusBeforeAuth)
+  const previous = focusBeforeAuth
+  nextTick(() => restoreFocus(previous))
   focusBeforeAuth = null
 }
 const closeActiveOverlay = () => {
@@ -908,7 +412,7 @@ const closeActiveOverlay = () => {
   else if (sidebar.value.visible) closeSidebar()
 }
 const handleKeydown = (event) => {
-  if (event.key === 'Escape') closeActiveOverlay()
+  if (!event.isComposing && event.key === 'Escape') closeActiveOverlay()
 }
 
 /** 弹窗内循环 Tab，键盘用户不会一路跳到被遮住的背景里。 */
@@ -973,9 +477,9 @@ const handleAuth = async () => {
       setAuthToken(data.token)
       currentUser.value = data.userInfo
       localStorage.setItem('user', JSON.stringify(data.userInfo))
-      closeAuthModal()
+      closeAuthModal(true)
       showMsg(`欢迎回来，${data.userInfo.nickname}`)
-      fetchList({ notify: true })
+      fetchList()
     } else {
       authMessage.value = '注册成功，账号密码已保留，直接点“立即登录”即可'
       authError.value = false
@@ -994,6 +498,7 @@ const handleAuth = async () => {
 const onExternalSession = (event) => {
   if (!['authToken', 'user', null].includes(event.key) || DEMO_MODE) return
   resetSessionState(false)
+  dismissMessage()
   const saved = localStorage.getItem('user')
   if (saved && hasAuthToken()) {
     try {
@@ -1004,20 +509,15 @@ const onExternalSession = (event) => {
   }
 }
 const resetSessionState = (removeUser = true) => {
-  pendingSeek?.abort()
   audioDownload.value?.abort()
   resetUpload()
-  listRequestVersion += 1
+  resetLibrary()
   authRequestVersion += 1
   authLoading.value = false
   deletingId.value = null
-  listLoading.value = false
-  listError.value = ''
   taskStreams.stopAll()
   resetWorkspace()
   currentUser.value = null
-  list.value = []
-  searchQuery.value = ''
   if (removeUser) localStorage.removeItem('user')
 }
 
@@ -1039,7 +539,7 @@ const handleAuthExpired = () => {
 const handleOnline = () => {
   isOffline.value = false
   showMsg('网络已恢复，正在同步最新状态')
-  if (currentUser.value) fetchList()
+  if (!DEMO_MODE && currentUser.value) fetchList()
 }
 
 const handleOffline = () => {
@@ -1054,7 +554,7 @@ const handleBeforeUnload = (event) => {
   event.returnValue = ''
 }
 
-// 打开弹层时挂上标记类，锁背景滚动的规则只在窄屏生效（见样式里的说明）。
+// Lock the background while either dialog owns focus.
 const overlayOpen = computed(() => sidebar.value.visible || showAuthModal.value)
 watch(overlayOpen, (open) => {
   document.body.classList.toggle('overlay-open', open)
@@ -1066,26 +566,11 @@ watch(
     if (visible) {
       focusBeforeSidebar = document.activeElement
       await nextTick()
-      sidebarPanel.value?.focus()
       return
     }
+    await nextTick()
     restoreFocus(focusBeforeSidebar)
     focusBeforeSidebar = null
-  },
-)
-
-// 长任务给一个时间锚点，用户才不会怀疑是不是卡死了。
-watch(
-  () => sidebar.value.loading,
-  (loading) => {
-    clearInterval(elapsedTimer)
-    elapsedTimer = null
-    elapsedSeconds.value = 0
-    if (!loading) return
-    const startedAt = Date.now()
-    elapsedTimer = setInterval(() => {
-      elapsedSeconds.value = Math.floor((Date.now() - startedAt) / 1000)
-    }, 1000)
   },
 )
 
@@ -1109,14 +594,12 @@ onMounted(() => {
       currentUser.value = JSON.parse(savedUser)
     } catch (e) {}
   }
-  fetchList({ notify: Boolean(currentUser.value) })
+  fetchList()
 })
 onUnmounted(() => {
-  clearTimeout(searchTimer)
   audioDownload.value?.abort()
-  pendingSeek?.abort()
   resetUpload()
-  listRequestVersion += 1
+  resetLibrary()
   authRequestVersion += 1
   resetWorkspace()
   window.removeEventListener('storage', onExternalSession)
@@ -1126,1394 +609,7 @@ onUnmounted(() => {
   window.removeEventListener('offline', handleOffline)
   window.removeEventListener('beforeunload', handleBeforeUnload)
   clearTimeout(messageTimer)
-  clearInterval(elapsedTimer)
   document.body.classList.remove('overlay-open')
   taskStreams.stopAll()
 })
 </script>
-
-<style>
-/* 字体已改为 index.html 里的非阻塞 <link> 加载，此处不再用 @import 阻塞首屏 CSSOM */
-
-:root {
-  --bg-deep: #0b0c10;
-  --bg-card: #121418;
-  --accent-lime: #c5f946;
-  --accent-purple: #8a2be2;
-  --text-main: #e0e0e0;
-  --text-sub: #71757a;
-  --text-inverse: #0b0c10;
-  --border-tech: #2a2d35;
-  --shadow-float: 0 10px 30px -10px rgba(0, 0, 0, 0.7);
-  --shadow-glow-lime: 0 0 20px rgba(197, 249, 70, 0.2);
-}
-
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-}
-
-html,
-body,
-#app {
-  margin: 0 !important;
-  padding: 0 !important;
-  width: 100vw !important;
-  max-width: 100vw !important;
-  min-height: 100vh !important;
-  overflow-x: hidden;
-  background-color: var(--bg-deep);
-}
-
-.app-stage {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  min-height: 100vh;
-  color: var(--text-main);
-  font-family: 'Space Grotesk', 'Noto Sans SC', monospace;
-}
-
-.ambient-noise {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.05'/%3E%3C/svg%3E");
-  pointer-events: none;
-  z-index: -1;
-}
-.ambient-glow {
-  position: fixed;
-  top: -20%;
-  left: 20%;
-  width: 60vw;
-  height: 60vh;
-  background: radial-gradient(circle, rgba(197, 249, 70, 0.08) 0%, rgba(11, 12, 16, 0) 70%);
-  pointer-events: none;
-  z-index: -2;
-}
-
-/* 导航 */
-.navbar {
-  position: sticky;
-  top: 0;
-  z-index: 100;
-  width: 100%;
-  padding: 1.2rem 0;
-  background: rgba(11, 12, 16, 0.85);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--border-tech);
-}
-.nav-content {
-  max-width: 1400px;
-  margin: 0 auto;
-  padding: 0 2rem;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-.brand {
-  display: flex;
-  align-items: baseline;
-  gap: 2px;
-}
-.brand-do {
-  font-family: 'Dela Gothic One', sans-serif;
-  font-size: 1.8rem;
-  color: var(--text-main);
-  letter-spacing: -1px;
-}
-.brand-video {
-  font-family: 'Space Grotesk', sans-serif;
-  font-size: 1.8rem;
-  font-weight: 300;
-}
-.beta-badge {
-  font-size: 0.7rem;
-  font-weight: 700;
-  background: var(--accent-lime);
-  color: var(--text-inverse);
-  padding: 2px 6px;
-  border-radius: 2px;
-  margin-left: 8px;
-  transform: translateY(-4px);
-  box-shadow: 0 0 5px var(--accent-lime);
-}
-
-.nav-controls {
-  display: flex;
-  align-items: center;
-  gap: 15px;
-}
-.auth-btn {
-  background: transparent;
-  border: 1px solid var(--border-tech);
-  color: var(--accent-lime);
-  padding: 6px 16px;
-  border-radius: 4px;
-  font-family: 'Noto Sans SC', sans-serif;
-  font-weight: 700;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  transition: all 0.3s;
-  font-size: 0.85rem;
-}
-.auth-btn:hover {
-  background: rgba(197, 249, 70, 0.1);
-  border-color: var(--accent-lime);
-  box-shadow: 0 0 10px rgba(197, 249, 70, 0.2);
-}
-.user-profile {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-family: monospace;
-  font-size: 0.9rem;
-  color: var(--text-main);
-}
-.user-name {
-  color: var(--accent-lime);
-}
-.logout-btn {
-  background: none;
-  border: none;
-  color: var(--text-sub);
-  cursor: pointer;
-  padding: 4px;
-  display: flex;
-  align-items: center;
-  transition: color 0.3s;
-}
-.logout-btn:hover {
-  color: #ff4757;
-}
-
-.status-pill {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--bg-card);
-  padding: 6px 12px;
-  border-radius: 4px;
-  border: 1px solid var(--border-tech);
-  font-size: 0.8rem;
-  color: var(--text-sub);
-}
-.status-dot {
-  width: 6px;
-  height: 6px;
-  background: var(--accent-lime);
-  border-radius: 50%;
-}
-.status-pill.is-active .status-dot {
-  animation: pulse-lime 1.5s infinite alternate;
-}
-
-/* Hero */
-.main-container {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: 4rem 2rem;
-}
-.hero-section {
-  text-align: center;
-  margin-bottom: 6rem;
-  animation: slideUpFade 0.8s forwards;
-}
-.slogan-main {
-  font-family: 'Syncopate', sans-serif;
-  font-size: clamp(2.5rem, 6vw, 4.5rem);
-  font-weight: 700;
-  margin-bottom: 0.5rem;
-  text-shadow: 0 0 20px rgba(197, 249, 70, 0.2);
-}
-.slogan-sub {
-  font-size: 1.1rem;
-  color: var(--text-sub);
-  letter-spacing: 2px;
-  margin-bottom: 3rem;
-}
-
-/* === [START] 核心重构：Upload Wrapper (Physical Skew) === */
-.upload-wrapper {
-  max-width: 800px;
-  margin: 0 auto;
-  perspective: 1000px;
-  opacity: 0;
-  animation: slideUpFade 0.8s 0.2s forwards;
-}
-
-.upload-magnet {
-  position: relative;
-  height: 300px;
-  background: var(--bg-card);
-  border-radius: 16px;
-  box-shadow: var(--shadow-float);
-  border: 2px solid var(--border-tech);
-  overflow: hidden; /* 必须隐藏溢出 */
-  transition: all 0.3s;
-}
-.upload-magnet:hover {
-  border-color: var(--accent-lime);
-  box-shadow: var(--shadow-glow-lime);
-  transform: translateY(-5px);
-}
-
-/* 容器布局 */
-.split-container {
-  display: flex;
-  height: 100%;
-  width: 100%;
-  position: relative;
-  overflow: hidden;
-}
-
-/* 左右面板 (物理倾斜) */
-.skew-pane {
-  flex: 1;
-  height: 100%;
-  position: relative;
-  cursor: pointer;
-  background: rgba(11, 12, 16, 0.5); /* 默认深色底 */
-  transition: all 0.4s ease;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1;
-  /* 核心：直接对容器进行 skew，而不是 clip-path */
-  transform: skewX(-10deg);
-}
-
-/* 增加左右面板的宽度，确保覆盖边缘 */
-.pane-local {
-  margin-left: -20px;
-  padding-right: 20px;
-  border-right: 2px solid var(--accent-lime);
-}
-.pane-url {
-  margin-right: -20px;
-  padding-left: 20px;
-}
-
-/* 鼠标悬停逻辑：只改变背景色，不加外发光，防止穿模 */
-.skew-pane:hover {
-  background: rgba(197, 249, 70, 0.05); /* 极淡的绿色背景，限制在斜框内 */
-  z-index: 10;
-}
-
-/* 中间缝隙 */
-.split-gap {
-  width: 4px;
-  background: transparent;
-  transform: skewX(-10deg);
-}
-
-/* 内容回正 */
-.pane-content {
-  /* 必须反向 skew 回来，否则文字是斜的 */
-  transform: skewX(10deg);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  z-index: 2;
-  transition: transform 0.3s;
-}
-.skew-pane:hover .pane-content {
-  transform: skewX(10deg) scale(1.05);
-}
-
-/* 互斥变暗 */
-.split-container:has(.skew-pane:hover) .skew-pane:not(:hover) {
-  opacity: 0.3;
-  filter: grayscale(1);
-}
-
-.magnet-icon {
-  color: var(--accent-lime);
-  margin-bottom: 1rem;
-  filter: drop-shadow(0 0 5px var(--accent-lime));
-}
-.magnet-title {
-  font-size: 1.4rem;
-  font-weight: 700;
-  letter-spacing: 1px;
-  margin-bottom: 5px;
-  font-family: 'Dela Gothic One', sans-serif;
-}
-.magnet-desc {
-  font-size: 0.8rem;
-  color: var(--text-sub);
-  font-family: monospace;
-}
-
-/* URL 输入框 (需回正) */
-.url-input-box {
-  display: flex;
-  margin-top: 15px;
-  border-bottom: 2px solid var(--border-tech);
-  transition: all 0.3s;
-  position: relative;
-  z-index: 30;
-}
-.skew-pane:hover .url-input-box {
-  border-color: var(--accent-lime);
-}
-.url-input-box input {
-  background: transparent;
-  border: none;
-  outline: none;
-  color: var(--text-main);
-  font-family: monospace;
-  padding: 8px 5px;
-  width: 180px;
-  font-size: 0.9rem;
-}
-.url-go-btn {
-  background: transparent;
-  border: none;
-  color: var(--accent-lime);
-  cursor: pointer;
-  padding: 0 8px;
-  opacity: 0.7;
-  transition: all 0.3s;
-}
-.url-go-btn:hover {
-  opacity: 1;
-  transform: translateX(3px);
-}
-
-/* 处理中状态 */
-.magnet-content.busy {
-  height: 100%;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  background: var(--bg-card);
-  position: relative;
-  z-index: 50;
-}
-.busy-text {
-  margin-top: 15px;
-  color: var(--accent-lime);
-  font-family: monospace;
-  animation: pulse-lime 2s infinite;
-}
-.busy-file {
-  max-width: 80%;
-  margin-top: 8px;
-  color: var(--text-sub);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.upload-progress {
-  width: min(320px, 72%);
-  height: 4px;
-  margin-top: 20px;
-  background: var(--border-tech);
-  overflow: hidden;
-}
-.upload-progress span {
-  display: block;
-  height: 100%;
-  background: var(--accent-lime);
-  transition: width 0.25s ease;
-}
-.busy-stat {
-  max-width: 82%;
-  margin-top: 10px;
-  color: var(--text-sub);
-  font-family: monospace;
-  font-size: 0.78rem;
-  text-align: center;
-}
-.busy-warning {
-  max-width: 82%;
-  margin-top: 8px;
-  color: #ff9aa4;
-  font-family: monospace;
-  font-size: 0.78rem;
-  text-align: center;
-}
-.busy-actions {
-  margin-top: 16px;
-}
-.busy-actions button {
-  border: 1px solid var(--border-tech);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-sub);
-  padding: 7px 14px;
-  font-size: 0.8rem;
-  cursor: pointer;
-  transition: all 0.3s;
-}
-.busy-actions button:hover {
-  border-color: #ff4757;
-  color: #ff7c88;
-}
-/* === [END] 重构结束 === */
-
-.upload-resume {
-  margin-top: 16px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 12px 16px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-tech);
-  border-left: 2px solid var(--accent-lime);
-  color: var(--text-sub);
-  font-size: 0.85rem;
-  text-align: left;
-}
-.upload-resume button {
-  border: 1px solid var(--border-tech);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--accent-lime);
-  padding: 6px 12px;
-  cursor: pointer;
-}
-.upload-resume button:hover {
-  border-color: var(--accent-lime);
-  background: rgba(197, 249, 70, 0.08);
-}
-
-.notification-bar {
-  margin-top: 2rem;
-  display: inline-block;
-  background: var(--accent-lime);
-  color: var(--text-inverse);
-  padding: 10px 24px;
-  font-weight: 700;
-  border-radius: 4px;
-  clip-path: polygon(5% 0%, 100% 0%, 95% 100%, 0% 100%);
-}
-.notification-bar.error {
-  background: #ff4757;
-  color: #fff;
-  cursor: pointer;
-}
-
-.quantum-loader {
-  width: 50px;
-  height: 50px;
-  border: 4px solid var(--border-tech);
-  border-top-color: var(--accent-lime);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-  margin-bottom: 1rem;
-  box-shadow: 0 0 10px var(--accent-lime);
-}
-.quantum-loader.small {
-  width: 30px;
-  height: 30px;
-  margin: 0 auto;
-}
-
-/* Workspace */
-.workspace-section {
-  opacity: 0;
-  animation: slideUpFade 0.8s 0.4s forwards;
-}
-.section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 2rem;
-  border-bottom: 2px solid var(--border-tech);
-  padding-bottom: 12px;
-}
-.library-title {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.section-header h3 {
-  font-size: 1.5rem;
-  font-weight: 700;
-}
-.count-chip {
-  background: var(--border-tech);
-  padding: 4px 10px;
-  border-radius: 4px;
-  font-size: 0.75rem;
-  font-family: monospace;
-}
-.library-search {
-  width: min(320px, 42vw);
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 11px;
-  border: 1px solid var(--border-tech);
-  background: #090a0d;
-  color: var(--text-sub);
-}
-.library-search:focus-within {
-  border-color: var(--accent-lime);
-  color: var(--accent-lime);
-}
-.library-search input {
-  width: 100%;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--text-main);
-  font: inherit;
-}
-.library-empty {
-  padding: 52px 20px;
-  text-align: center;
-  color: var(--text-sub);
-  border: 1px dashed var(--border-tech);
-}
-.library-empty button {
-  margin-top: 12px;
-  border: 0;
-  background: transparent;
-  color: var(--accent-lime);
-  cursor: pointer;
-}
-.card-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 20px;
-}
-
-/* Sidebar */
-.sidebar-backdrop {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  background: rgba(0, 0, 0, 0.6);
-  backdrop-filter: blur(4px);
-  z-index: 998;
-}
-.sidebar-panel {
-  position: fixed;
-  top: 0;
-  right: -920px;
-  width: 880px;
-  max-width: calc(100vw - 24px);
-  height: 100%;
-  background: var(--bg-card);
-  border-left: 2px solid var(--accent-lime);
-  z-index: 999;
-  transition: right 0.4s cubic-bezier(0.19, 1, 0.22, 1);
-  display: flex;
-  flex-direction: column;
-  box-shadow: -10px 0 40px rgba(0, 0, 0, 0.8);
-}
-.sidebar-panel.is-open {
-  right: 0;
-}
-.sidebar-header {
-  padding: 20px 30px;
-  border-bottom: 1px solid var(--border-tech);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  background: rgba(11, 12, 16, 0.9);
-}
-.sidebar-title {
-  font-size: 1.4rem;
-  font-weight: 700;
-  color: var(--text-main);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.icon {
-  color: var(--accent-lime);
-  display: flex;
-  align-items: center;
-}
-.close-btn {
-  width: 40px;
-  height: 40px;
-  background: none;
-  border: none;
-  color: var(--text-sub);
-  cursor: pointer;
-  transition: color 0.3s;
-  font-size: 1.35rem;
-}
-.close-btn:hover {
-  color: var(--accent-lime);
-}
-.sidebar-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 30px;
-}
-.loading-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  color: var(--text-sub);
-  gap: 20px;
-}
-.markdown-content,
-.text-content {
-  line-height: 1.8;
-  color: var(--text-main);
-  font-size: 0.95rem;
-}
-.text-content pre {
-  white-space: pre-wrap;
-  font-family: monospace;
-  background: #000;
-  padding: 15px;
-  border-radius: 8px;
-  border: 1px solid var(--border-tech);
-  color: #ccc;
-}
-.text-meta {
-  margin-bottom: 10px;
-  color: var(--text-sub);
-  font-family: monospace;
-  font-size: 0.8rem;
-}
-.markdown-content h1,
-.markdown-content h2,
-.markdown-content h3 {
-  color: var(--accent-lime);
-  margin-top: 1.5em;
-  margin-bottom: 0.5em;
-  font-family: 'Space Grotesk', sans-serif;
-}
-.markdown-content h1 {
-  border-bottom: 1px solid var(--border-tech);
-  padding-bottom: 10px;
-}
-.markdown-content ul {
-  padding-left: 20px;
-}
-.markdown-content li {
-  margin-bottom: 8px;
-  color: #d4d4d8;
-}
-.markdown-content strong {
-  color: var(--accent-lime);
-  font-weight: 700;
-}
-.markdown-content p {
-  margin-bottom: 1em;
-}
-.markdown-content a[href^='#video-t='] {
-  display: inline-block;
-  padding: 1px 6px;
-  border: 1px solid rgba(197, 249, 70, 0.45);
-  color: var(--accent-lime);
-  text-decoration: none;
-  font-family: monospace;
-}
-.markdown-content a[href^='#video-t=']:hover {
-  background: var(--accent-lime);
-  color: var(--text-inverse);
-}
-.result-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-bottom: 18px;
-}
-.result-actions button {
-  border: 1px solid var(--border-tech);
-  background: transparent;
-  color: var(--text-sub);
-  padding: 8px 10px;
-  cursor: pointer;
-}
-.result-actions button:hover:not(:disabled) {
-  border-color: var(--accent-lime);
-  color: var(--accent-lime);
-}
-.result-actions button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-/* Agent workspace */
-.video-evidence {
-  margin: -30px -30px 28px;
-  background: #050607;
-  border-bottom: 1px solid var(--border-tech);
-}
-.video-evidence video {
-  display: block;
-  width: 100%;
-  max-height: 420px;
-  aspect-ratio: 16 / 9;
-  background: #000;
-  object-fit: contain;
-}
-.video-evidence p,
-.video-evidence-loading {
-  padding: 10px 30px;
-  color: var(--text-sub);
-  font-size: 0.8rem;
-}
-.video-evidence-loading {
-  min-height: 110px;
-  display: grid;
-  place-items: center;
-}
-.video-evidence-error {
-  min-height: 110px;
-  padding: 18px 30px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  color: #ff9aa4;
-}
-.video-evidence-error button {
-  border: 1px solid #ff4757;
-  background: transparent;
-  color: #ff9aa4;
-  padding: 6px 10px;
-  border-radius: 4px;
-  cursor: pointer;
-}
-.agent-composer {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-.agent-caption {
-  color: var(--text-sub);
-  line-height: 1.7;
-}
-.inline-error {
-  padding: 11px 12px;
-  border-left: 2px solid #ff4757;
-  background: rgba(255, 71, 87, 0.08);
-  color: #ff9aa4;
-  line-height: 1.5;
-}
-.agent-composer textarea,
-.follow-up-box textarea {
-  width: 100%;
-  min-height: 130px;
-  resize: vertical;
-  background: #090a0d;
-  color: var(--text-main);
-  border: 1px solid var(--border-tech);
-  border-radius: 6px;
-  padding: 14px;
-  line-height: 1.6;
-  outline: none;
-}
-.agent-composer textarea:focus,
-.follow-up-box textarea:focus {
-  border-color: var(--accent-lime);
-}
-.field-counter {
-  color: var(--text-sub);
-  font-family: monospace;
-  font-size: 0.76rem;
-  text-align: right;
-}
-.goal-presets {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-.goal-presets button,
-.feedback-row button {
-  border: 1px solid var(--border-tech);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-sub);
-  padding: 7px 10px;
-  cursor: pointer;
-}
-.goal-presets button {
-  min-height: 82px;
-  padding: 12px;
-  text-align: left;
-}
-.goal-presets strong,
-.goal-presets span {
-  display: block;
-}
-.goal-presets strong {
-  margin-bottom: 6px;
-  color: var(--text-main);
-}
-.goal-presets span {
-  font-size: 0.76rem;
-  line-height: 1.45;
-}
-.goal-presets button:hover,
-.goal-presets button.active,
-.feedback-row button:hover,
-.feedback-row button.active {
-  color: var(--accent-lime);
-  border-color: var(--accent-lime);
-  background: rgba(197, 249, 70, 0.08);
-}
-.goal-presets button:hover strong,
-.goal-presets button.active strong {
-  color: var(--accent-lime);
-}
-.agent-run-btn {
-  border: 0;
-  border-radius: 4px;
-  padding: 13px 18px;
-  background: var(--accent-lime);
-  color: var(--text-inverse);
-  font-weight: 700;
-  cursor: pointer;
-}
-.agent-run-btn:disabled,
-.follow-up-box button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-.evidence-search {
-  margin: 18px 0 24px;
-}
-.evidence-search-form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-}
-.evidence-search-form input {
-  min-width: 0;
-  border: 1px solid var(--border-tech);
-  border-radius: 4px;
-  background: #090a0d;
-  color: var(--text-main);
-  padding: 10px 12px;
-  outline: none;
-}
-.evidence-search-form input:focus {
-  border-color: var(--accent-lime);
-}
-.evidence-search-form button,
-.evidence-search-results button {
-  border: 1px solid var(--border-tech);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-sub);
-  padding: 9px 11px;
-  cursor: pointer;
-}
-.evidence-search-form button:hover,
-.evidence-search-results button:hover {
-  border-color: var(--accent-lime);
-  color: var(--accent-lime);
-}
-.evidence-search-form button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-.evidence-search-error {
-  margin-top: 8px;
-  color: #ff9aa4;
-  font-size: 0.82rem;
-}
-.evidence-search-results {
-  display: grid;
-  gap: 6px;
-  margin-top: 8px;
-}
-.evidence-search-results button {
-  display: grid;
-  grid-template-columns: 58px 70px minmax(0, 1fr);
-  gap: 10px;
-  text-align: left;
-}
-.evidence-search-results span.evidence-full {
-  grid-column: 1/-1;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 12rem;
-  overflow: auto;
-}
-.evidence-search-results strong {
-  color: var(--accent-lime);
-}
-.evidence-search-results small {
-  color: var(--accent-purple);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.evidence-search-results span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agent-running {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-.agent-running .loading-state {
-  min-height: 210px;
-  height: auto;
-}
-.loading-state p {
-  max-width: 34rem;
-  text-align: center;
-}
-.stream-offline {
-  color: #ff9aa4;
-  font-family: monospace;
-  font-size: 0.82rem;
-}
-.loading-hint {
-  color: var(--text-sub);
-  font-size: 0.8rem;
-  opacity: 0.85;
-}
-.agent-inspector {
-  margin-top: 28px;
-  border-top: 1px solid var(--border-tech);
-  padding-top: 16px;
-}
-.agent-inspector summary {
-  color: var(--text-sub);
-  cursor: pointer;
-  font-weight: 600;
-  padding: 8px 0;
-}
-.agent-inspector summary:hover {
-  color: var(--accent-lime);
-}
-.agent-inspector-content {
-  padding-top: 14px;
-}
-.agent-meta-block {
-  margin-bottom: 18px;
-  padding: 14px;
-  background: #0c0e12;
-  border-left: 2px solid var(--accent-lime);
-}
-.meta-label {
-  display: block;
-  color: var(--accent-lime);
-  font-size: 0.78rem;
-  font-weight: 700;
-  margin-bottom: 10px;
-}
-.agent-meta-block ol {
-  padding-left: 20px;
-  color: #c9cbd0;
-}
-.agent-meta-block li {
-  margin: 7px 0;
-}
-.plan-editor {
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-}
-.plan-editor-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 34px;
-  gap: 8px;
-}
-.plan-editor input {
-  min-width: 0;
-  border: 1px solid var(--border-tech);
-  background: #090b0e;
-  color: var(--text-main);
-  padding: 9px 10px;
-}
-.plan-editor button,
-.plan-edit-trigger {
-  border: 1px solid var(--border-tech);
-  background: transparent;
-  color: var(--text-sub);
-  padding: 7px 10px;
-  cursor: pointer;
-}
-.plan-editor button:hover,
-.plan-edit-trigger:hover {
-  color: var(--accent-lime);
-  border-color: var(--accent-lime);
-}
-.plan-editor-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-.plan-edit-trigger {
-  margin-top: 8px;
-}
-.stage-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.stage-list span,
-.quality-row span {
-  border: 1px solid var(--border-tech);
-  border-radius: 4px;
-  padding: 6px 8px;
-  color: var(--text-sub);
-  font-size: 0.78rem;
-}
-.quality-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.follow-up-box {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 10px;
-  margin-top: 24px;
-}
-.follow-up-box textarea {
-  min-height: 76px;
-}
-.follow-up-box button {
-  align-self: stretch;
-  min-width: 76px;
-  border: 1px solid var(--accent-lime);
-  border-radius: 4px;
-  background: rgba(197, 249, 70, 0.08);
-  color: var(--accent-lime);
-  cursor: pointer;
-}
-.feedback-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 18px;
-  color: var(--text-sub);
-  font-size: 0.85rem;
-}
-
-/* 登录框 */
-.auth-backdrop {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  background: rgba(0, 0, 0, 0.8);
-  backdrop-filter: blur(5px);
-  z-index: 2000;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-}
-.auth-panel {
-  width: 400px;
-  max-width: 90vw;
-  background: var(--bg-card);
-  border: 1px solid var(--border-tech);
-  border-top: 2px solid var(--accent-lime);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.8);
-  display: flex;
-  flex-direction: column;
-  animation: slideUpFade 0.3s forwards;
-}
-.auth-header {
-  padding: 20px;
-  border-bottom: 1px solid var(--border-tech);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  background: rgba(11, 12, 16, 0.9);
-}
-.auth-title {
-  font-family: 'Noto Sans SC', sans-serif;
-  font-size: 1.2rem;
-  color: var(--text-main);
-  font-weight: 700;
-  letter-spacing: 1px;
-}
-.auth-body {
-  padding: 30px;
-}
-.input-group {
-  margin-bottom: 20px;
-}
-.input-group label {
-  display: block;
-  font-family: 'Noto Sans SC', monospace;
-  color: var(--text-sub);
-  font-size: 0.75rem;
-  margin-bottom: 8px;
-  letter-spacing: 1px;
-}
-.input-group input {
-  width: 100%;
-  background: #000;
-  border: 1px solid var(--border-tech);
-  padding: 12px;
-  color: var(--text-main);
-  font-family: monospace;
-  font-size: 1rem;
-  outline: none;
-  transition: all 0.3s;
-}
-.input-group input:focus {
-  border-color: var(--accent-lime);
-  box-shadow: 0 0 10px rgba(197, 249, 70, 0.2);
-}
-.cyber-btn {
-  width: 100%;
-  background: var(--text-main);
-  color: var(--bg-deep);
-  border: none;
-  padding: 12px;
-  font-weight: 700;
-  font-family: 'Noto Sans SC', sans-serif;
-  cursor: pointer;
-  transition: all 0.3s;
-  clip-path: polygon(5% 0%, 100% 0%, 95% 100%, 0% 100%);
-  margin-bottom: 20px;
-}
-.cyber-btn:hover:not(:disabled) {
-  background: var(--accent-lime);
-  color: var(--text-inverse);
-  box-shadow: 0 0 20px rgba(197, 249, 70, 0.4);
-}
-.cyber-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.auth-toggle {
-  text-align: center;
-  font-size: 0.85rem;
-  font-family: 'Noto Sans SC', sans-serif;
-  color: var(--text-sub);
-}
-.toggle-link {
-  background: none;
-  border: none;
-  color: var(--accent-lime);
-  cursor: pointer;
-  font-weight: 700;
-  margin-left: 5px;
-  text-decoration: underline;
-}
-.toggle-link:hover {
-  color: #fff;
-}
-.auth-msg {
-  margin-top: 15px;
-  text-align: center;
-  font-family: 'Noto Sans SC', monospace;
-  font-size: 0.8rem;
-  color: var(--accent-lime);
-}
-.auth-msg.error {
-  color: #ff4757;
-}
-
-.url-input-box input:disabled,
-.url-go-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-@media (max-width: 720px) {
-  .navbar {
-    padding: 0.8rem 0;
-  }
-  .nav-content {
-    padding: 0 1rem;
-  }
-  .brand-do,
-  .brand-video {
-    font-size: 1.25rem;
-  }
-  .status-pill {
-    display: none;
-  }
-  .auth-btn {
-    padding: 6px 10px;
-  }
-  .main-container {
-    padding: 2.5rem 1rem;
-  }
-  .hero-section {
-    margin-bottom: 3rem;
-  }
-  .slogan-main {
-    font-size: 2rem;
-  }
-  .slogan-sub {
-    margin-bottom: 2rem;
-  }
-  .upload-magnet {
-    height: auto;
-    min-height: 420px;
-    border-radius: 8px;
-  }
-  .split-container {
-    flex-direction: column;
-  }
-  .skew-pane,
-  .pane-local,
-  .pane-url {
-    min-height: 210px;
-    margin: 0;
-    padding: 0;
-    transform: none;
-  }
-  .pane-local {
-    border-right: 0;
-    border-bottom: 1px solid var(--accent-lime);
-  }
-  .pane-content,
-  .skew-pane:hover .pane-content {
-    transform: none;
-  }
-  .split-gap {
-    display: none;
-  }
-  .card-grid {
-    grid-template-columns: 1fr;
-  }
-  .section-header {
-    align-items: stretch;
-    flex-direction: column;
-  }
-  .library-search {
-    width: 100%;
-  }
-  .sidebar-panel {
-    width: 100%;
-    max-width: 100vw;
-    right: -100vw;
-  }
-  .sidebar-header {
-    padding: 16px 18px;
-  }
-  .sidebar-title {
-    font-size: 1rem;
-    max-width: calc(100vw - 70px);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .sidebar-body {
-    padding: 20px 16px;
-  }
-  .video-evidence {
-    margin: -20px -16px 22px;
-  }
-  .video-evidence p,
-  .video-evidence-loading {
-    padding-left: 16px;
-    padding-right: 16px;
-  }
-  .goal-presets {
-    grid-template-columns: 1fr;
-  }
-  .goal-presets button {
-    min-height: 68px;
-  }
-  .result-actions {
-    justify-content: stretch;
-  }
-  .result-actions button {
-    flex: 1;
-    padding: 9px 4px;
-    font-size: 0.76rem;
-  }
-  .evidence-search-form {
-    grid-template-columns: 1fr;
-  }
-  .evidence-search-results button {
-    grid-template-columns: 56px minmax(0, 1fr);
-  }
-  .evidence-search-results small {
-    display: none;
-  }
-  .follow-up-box {
-    grid-template-columns: 1fr;
-  }
-  .follow-up-box button {
-    min-height: 44px;
-  }
-  .upload-resume {
-    flex-direction: column;
-    align-items: stretch;
-    text-align: center;
-  }
-  .upload-resume button {
-    min-height: 40px;
-  }
-  .busy-stat,
-  .busy-warning {
-    max-width: 92%;
-  }
-  /*
-    移动端侧栏铺满整屏，背景还能滚动会非常割裂，这里锁住。
-    只在窄屏生效：移动端滚动条是浮层式的，隐藏溢出不会让内容横向跳动；
-    桌面端滚动条占布局宽度，锁滚动会带来 15px 左右的位移，所以不动。
-  */
-  body.overlay-open {
-    overflow: hidden;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    scroll-behavior: auto !important;
-    transition-duration: 0.01ms !important;
-  }
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@keyframes slideUpFade {
-  from {
-    opacity: 0;
-    transform: translateY(40px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-@keyframes pulse-lime {
-  0% {
-    opacity: 0.5;
-    box-shadow: 0 0 5px var(--accent-lime);
-  }
-  100% {
-    opacity: 1;
-    box-shadow: 0 0 15px var(--accent-lime);
-  }
-}
-@keyframes blink {
-  50% {
-    opacity: 0.5;
-  }
-}
-</style>
