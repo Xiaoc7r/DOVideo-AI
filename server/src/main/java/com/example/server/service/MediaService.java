@@ -148,7 +148,9 @@ public class MediaService {
       log.warn("media_hash_cache_read_failed mediaId={}", mediaId, e);
     }
 
-    MediaFile mediaFile = mediaFileMapper.selectById(mediaId);
+    MediaFile mediaFile =
+        mediaFileMapper.selectOne(
+            new QueryWrapper<MediaFile>().select("content_hash").eq("id", mediaId));
     String persisted = mediaFile == null ? null : mediaFile.getContentHash();
     rememberContentHash(mediaId, persisted);
     return persisted;
@@ -156,7 +158,7 @@ public class MediaService {
 
   @org.springframework.transaction.annotation.Transactional
   public void deleteOwnedMedia(Long mediaId, Long userId) {
-    MediaFile mediaFile = requireOwnedMedia(mediaId, userId);
+    MediaFile mediaFile = requireOwnedMetadata(mediaId, userId);
     if (mediaFileMapper.deleteById(mediaId) != 1) return;
     cleanup.enqueue(mediaId, mediaFile.getFilePath(), checkpointService.loadContext(mediaId));
     org.springframework.transaction.support.TransactionSynchronizationManager
@@ -246,11 +248,20 @@ public class MediaService {
     return checkOwner(mediaFileMapper.selectById(mediaId), userId);
   }
 
+  // Keep playback and upload receipts independent of the two potentially large text fields.
   public MediaFile requireOwnedMetadata(Long mediaId, Long userId) {
     return checkOwner(
         mediaFileMapper.selectOne(
             new QueryWrapper<MediaFile>()
-                .select("id", "user_id", "filename", "file_path", "content_hash", "status")
+                .select(
+                    "id",
+                    "user_id",
+                    "filename",
+                    "file_path",
+                    "content_hash",
+                    "status",
+                    "cover_url",
+                    "upload_time")
                 .eq("id", mediaId)),
         userId);
   }

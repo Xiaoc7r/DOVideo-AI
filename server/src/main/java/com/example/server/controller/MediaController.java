@@ -118,7 +118,7 @@ public class MediaController {
   @GetMapping("/playback")
   public Result<String> playback(
       @RequestParam Long id, @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
-    MediaFile mediaFile = mediaService.requireOwnedMedia(id, userId);
+    MediaFile mediaFile = mediaService.requireOwnedMetadata(id, userId);
     return Result.ok(mediaService.readableSource(mediaFile.getFilePath()));
   }
 

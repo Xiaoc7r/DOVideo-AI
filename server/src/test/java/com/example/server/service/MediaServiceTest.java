@@ -42,6 +42,15 @@ class MediaServiceTest {
               assertFalse(query.getSqlSelect().contains("transcript_text"));
               assertFalse(query.getSqlSelect().contains("ai_summary"));
               assertTrue(query.getSqlSelect().contains("user_id"));
+              for (String column :
+                  java.util.List.of(
+                      "id",
+                      "filename",
+                      "file_path",
+                      "status",
+                      "content_hash",
+                      "cover_url",
+                      "upload_time")) assertTrue(query.getSqlSelect().contains(column), column);
               return owned;
             });
     assertSame(owned, service.requireOwnedMetadata(42L, 7L));
@@ -77,7 +86,7 @@ class MediaServiceTest {
     MediaFile media = new MediaFile();
     media.setId(42L);
     media.setUserId(7L);
-    when(mapper.selectById(42L)).thenReturn(media);
+    when(mapper.selectOne(any())).thenReturn(media);
     when(redis.delete(anyCollection())).thenThrow(new IllegalStateException("Redis unavailable"));
     doThrow(new IllegalStateException("frame cleanup failed"))
         .when(contexts)
@@ -97,6 +106,7 @@ class MediaServiceTest {
     }
 
     verify(mapper).deleteById(42L);
+    verify(mapper, never()).selectById(anyLong());
     verify(checkpoints).deleteMedia(42L);
     verify(vectors).deleteMedia(42L);
     verify(redis).delete("media:list:v3:user:7:before");

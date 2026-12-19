@@ -88,7 +88,7 @@ class ChunkUploadServiceTest {
     media.setUserId(7L);
     when(ledger.finish(eq(UPLOAD_ID), eq(2), anyString(), anyString(), eq(7L), anyString()))
         .thenReturn(media);
-    when(mediaService.requireOwnedMedia(42L, 7L)).thenReturn(media);
+    when(mediaService.requireOwnedMetadata(42L, 7L)).thenReturn(media);
     service =
         new ChunkUploadService(
             redis,

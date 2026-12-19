@@ -56,7 +56,7 @@ public class MediaProcessingController {
   @PostMapping("/transcribe")
   public ResponseEntity<Result<Void>> transcribe(
       @RequestParam Long id, @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
-    mediaService.requireOwnedMedia(id, userId);
+    mediaService.requireOwnedMetadata(id, userId);
     if (!transcriptionTaskService.queue(id)) {
       throw new BusinessException(ErrorCode.CONFLICT, "文字提取任务正在处理中");
     }
@@ -74,7 +74,7 @@ public class MediaProcessingController {
   @GetMapping(value = "/transcription-events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
   public SseEmitter transcriptionEvents(
       @RequestParam Long id, @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
-    mediaService.requireOwnedMedia(id, userId);
+    mediaService.requireOwnedMetadata(id, userId);
     return taskEventService.subscribe(
         id,
         TaskEventService.TRANSCRIPTION,
@@ -89,7 +89,7 @@ public class MediaProcessingController {
   @GetMapping("/download")
   public ResponseEntity<StreamingResponseBody> download(
       @RequestParam Long id, @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
-    MediaFile mediaFile = mediaService.requireOwnedMedia(id, userId);
+    MediaFile mediaFile = mediaService.requireOwnedMetadata(id, userId);
 
     StreamingResponseBody body =
         output -> {

@@ -243,7 +243,7 @@ public class ChunkUploadService {
       }
     }
     try {
-      return mediaService.requireOwnedMedia(id, userId);
+      return mediaService.requireOwnedMetadata(id, userId);
     } catch (java.util.NoSuchElementException e) {
       throw new BusinessException(ErrorCode.UPLOAD_EXPIRED, "原文件已删除，请重新选择");
     }

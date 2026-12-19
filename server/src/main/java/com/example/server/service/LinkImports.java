@@ -91,7 +91,7 @@ public class LinkImports {
         (String) row.get("state"),
         mediaId == null
             ? null
-            : MediaSummary.from(media.requireOwnedMedia(mediaId.longValue(), user)));
+            : MediaSummary.from(media.requireOwnedMetadata(mediaId.longValue(), user)));
   }
 
   @Scheduled(fixedDelay = 3000)
