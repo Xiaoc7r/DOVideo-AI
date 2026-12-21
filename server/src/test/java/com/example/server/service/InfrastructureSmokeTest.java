@@ -94,7 +94,7 @@ class InfrastructureSmokeTest {
             Integer.class),
         "requires an empty disposable dovideo_ci");
     var fly = Flyway.configure().dataSource(ds).callbacks(new LegacySchemaPreflight()).load();
-    assertTrue(fly.migrate().migrationsExecuted >= 9);
+    assertTrue(fly.migrate().migrationsExecuted >= 10);
     assertEquals(
         java.util.List.of("user_id", "id"),
         db.queryForList(
@@ -108,7 +108,8 @@ class InfrastructureSmokeTest {
     db.update(
         "INSERT INTO media_files(id,user_id,filename,status,file_path) VALUES(7,1,'test.mp4','COMPLETED','fixture')");
     var mq = mock(RocketMQTemplate.class);
-    var runs = new AnalysisRuns(db, new ObjectMapper(), mq, "analysis");
+    var runs = new AnalysisRuns(db, new ObjectMapper());
+    var relay = new AnalysisRelay(db, new ObjectMapper(), mq, "analysis", 8);
     var msg = new AnalysisTaskMsg(7L, AnalysisTaskMsg.START_ANALYSIS, "hash", "中文摘要");
     var tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
     assertThrows(
@@ -130,9 +131,15 @@ class InfrastructureSmokeTest {
         .doNothing()
         .when(mq)
         .convertAndSend(eq("analysis"), any(AnalysisTaskMsg.class));
-    runs.dispatch(msg);
+    relay.tick();
+    verifyNoInteractions(mq);
+    runs.ready(msg);
+    verifyNoInteractions(mq);
+    relay.tick();
+    assertEquals(1, db.queryForObject("SELECT delivery_seq FROM analysis_runs", Integer.class));
     db.update("UPDATE analysis_runs SET next_send=NOW(3)");
-    runs.retry();
+    // Another instance picks up an ambiguous acknowledgement with the original run ID.
+    new AnalysisRelay(db, new ObjectMapper(), mq, "analysis", 8).tick();
     verify(mq, times(2))
         .convertAndSend(
             eq("analysis"),
@@ -149,7 +156,8 @@ class InfrastructureSmokeTest {
     db.update("UPDATE analysis_runs SET message=JSON_SET(message,'$.deadlineEpochMs',1)");
     var expired = runs.expiredUnclaimed().getFirst();
     assertEquals(msg.getRunId(), expired.getRunId());
-    runs.dispatch(expired);
+    runs.ready(expired);
+    new AnalysisRelay(db, new ObjectMapper(), mq, "analysis", 8).tick();
     verifyNoMoreInteractions(mq);
     var mapper = mock(com.example.server.mapper.FailedAnalysisTaskMapper.class);
     var failures = new FailedAnalysisTaskService(mapper, runs, null);
@@ -171,6 +179,7 @@ class InfrastructureSmokeTest {
         s -> assertTrue(failures.recordAndFinish(msg, 1, fault, false, () -> {})));
     assertFalse(runs.active("test"));
     assertFalse(failures.recordAndFinish(msg, 1, fault, false, () -> fail("duplicate")));
+    RelayScenarios.exercise(db, tx, runs);
     new AnalysisLifecycleScenarios().exercise(ds);
     db.execute(
         "ALTER TABLE media_files DROP INDEX idx_media_content_hash,DROP COLUMN content_hash");

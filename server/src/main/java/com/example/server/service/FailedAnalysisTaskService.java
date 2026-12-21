@@ -115,7 +115,7 @@ public class FailedAnalysisTaskService {
       publishReplayStatus(
           task, mode, TaskStatus.State.QUEUED, TaskStage.MANUAL_REPLAY, "失败任务正在由管理员重新入队");
     }
-    runs.dispatch(message);
+    runs.ready(message);
   }
 
   private void publishReplayStatus(

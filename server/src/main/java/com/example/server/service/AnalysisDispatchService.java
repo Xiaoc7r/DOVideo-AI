@@ -116,7 +116,7 @@ public class AnalysisDispatchService {
     try (var scope = RunContext.bind(msg, 0)) {
       publishStatus(id, goal, resolved, TaskStatus.State.QUEUED, "任务已进入异步分析队列", TaskStage.QUEUED);
     }
-    runs.dispatch(msg);
+    runs.ready(msg);
     return new Submission(SubmissionResult.ACCEPTED, msg.getRunId());
   }
 

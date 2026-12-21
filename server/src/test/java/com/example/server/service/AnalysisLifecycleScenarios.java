@@ -134,7 +134,7 @@ final class AnalysisLifecycleScenarios {
                 tx(
                     new com.example.server.repository.AgentCheckpointRepository(
                         redis, json, s.getMapper(AgentCheckpointMapper.class)))));
-    var runs = tx(new AnalysisRuns(db, json, mq, "test"));
+    var runs = tx(new AnalysisRuns(db, json));
     var failures =
         tx(
             new FailedAnalysisTaskService(

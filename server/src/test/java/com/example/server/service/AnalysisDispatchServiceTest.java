@@ -32,7 +32,7 @@ class AnalysisDispatchServiceTest {
               return null;
             })
         .when(fixture.runs)
-        .dispatch(any(AnalysisTaskMsg.class));
+        .ready(any(AnalysisTaskMsg.class));
     assertEquals(
         AnalysisDispatchService.SubmissionResult.ACCEPTED,
         fixture.service.submit(media(), "goal", null));
@@ -50,7 +50,7 @@ class AnalysisDispatchServiceTest {
         fixture.service.submit(media(), "goal", null));
     verify(fixture.checkpoints)
         .saveStage(7L, "goal", AnalysisMode.GENERAL, TaskStage.DISPATCH_FAILED);
-    verify(fixture.runs, never()).dispatch(any());
+    verify(fixture.runs, never()).ready(any());
   }
 
   @Test
@@ -62,7 +62,7 @@ class AnalysisDispatchServiceTest {
     assertEquals(
         AnalysisDispatchService.SubmissionResult.ACCEPTED,
         fixture.service.submit(media(), "goal", null));
-    verify(fixture.runs).dispatch(any(AnalysisTaskMsg.class));
+    verify(fixture.runs).ready(any(AnalysisTaskMsg.class));
   }
 
   private Fixture fixture() {
@@ -130,6 +130,6 @@ class AnalysisDispatchServiceTest {
         dispatch.submit(first, "goal", revision));
     assertTrue(dispatch.isActive(7L, "goal"));
     assertTrue(dispatch.isActive(8L, "goal"));
-    verify(f.runs, times(2)).dispatch(any());
+    verify(f.runs, times(2)).ready(any());
   }
 }

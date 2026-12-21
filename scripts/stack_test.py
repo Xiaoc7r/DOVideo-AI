@@ -191,7 +191,13 @@ def exercise():
     try:
         api("/analysis/ai", "POST", **goal)
         assert api("/analysis/analysis-status", **goal)["state"] in ("QUEUED", "PROCESSING")
-        assert int(scrape()["dovideo_dispatch_errors_total"]) > 0
+        # Admission commits independently of the relay, even with the broker down.
+        for _ in range(100):
+            if int(scrape()["dovideo_dispatch_errors_total"]) > 0:
+                break
+            time.sleep(0.2)
+        else:
+            raise AssertionError("relay did not observe the broker outage")
         pending = runs()
         assert len(pending) == 1
         process.terminate()
