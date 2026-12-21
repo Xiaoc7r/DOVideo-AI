@@ -77,6 +77,34 @@ final class RelayScenarios {
         0,
         db.queryForObject(
             "SELECT COUNT(*) FROM analysis_runs WHERE next_send<=NOW(3)", Integer.class));
+    var key =
+        db.queryForObject(
+            "SELECT task_key FROM analysis_runs WHERE attempts=0 LIMIT 1", String.class);
+    var id = runs.currentId(key);
+    var deadline =
+        db.queryForObject(
+            "SELECT message->>'$.deadlineEpochMs' FROM analysis_runs WHERE run_id=?",
+            Long.class,
+            id);
+    runs.deferForContent(key, id);
+    assertEquals(
+        1,
+        db.queryForObject(
+            """
+        SELECT COUNT(*) FROM analysis_runs WHERE run_id=? AND attempts=0 AND lease_until IS NULL
+        AND next_send BETWEEN NOW(3) AND NOW(3)+INTERVAL 16 SECOND AND message->>'$.deadlineEpochMs'=?
+        """,
+            Integer.class,
+            id,
+            deadline));
+    tx.executeWithoutResult(txStatus -> assertEquals(1, runs.begin(key, id)));
+    runs.deferForContent(key, id);
+    assertEquals(
+        1,
+        db.queryForObject(
+            "SELECT COUNT(*) FROM analysis_runs WHERE run_id=? AND next_send>NOW(3)+INTERVAL 60 SECOND AND attempts=1",
+            Integer.class,
+            id));
     db.update("DELETE FROM analysis_runs WHERE task_key LIKE 'goal%'");
     db.update("DELETE FROM analysis_latest WHERE task_key LIKE 'goal%'");
   }

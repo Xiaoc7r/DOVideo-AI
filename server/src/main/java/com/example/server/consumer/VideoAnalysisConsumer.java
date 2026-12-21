@@ -98,6 +98,10 @@ public class VideoAnalysisConsumer
   public void prepareStart(DefaultMQPushConsumer consumer) {
     consumer.setConsumeThreadMin(workerConcurrency);
     consumer.setConsumeThreadMax(workerConcurrency);
+    // Long-running media work should remain available to other consumers instead of
+    // accumulating in the client's in-memory queue while all worker threads are busy.
+    consumer.setPullBatchSize(Math.min(workerConcurrency, 16));
+    consumer.setPullThresholdForQueue(Math.max(4, Math.min(64, workerConcurrency * 2)));
   }
 
   @Override
@@ -144,9 +148,21 @@ public class VideoAnalysisConsumer
         return;
       }
       if (msg.getRunId() != null) {
+        // A busy content lock is contention, not an execution attempt. Only the legacy
+        // no-runId path below lacks a durable row to wake it up later.
+        if (contentLock != null
+            && (msg.getDeadlineEpochMs() <= 0
+                || msg.getDeadlineEpochMs() > System.currentTimeMillis())) {
+          contentAcquired = contentLock.tryLock();
+          if (!contentAcquired) {
+            runs.deferForContent(activeKey, msg.getRunId());
+            return;
+          }
+        }
         attempt = runs.begin(activeKey, msg.getRunId());
         if (attempt == 0) return;
         delivery = RunContext.bind(msg, (int) attempt);
+        remainingTaskMillis(msg);
         stopHeartbeat = runs.heartbeat(msg.getRunId(), (int) attempt);
       } else {
         if (runs.active(activeKey)) return;
@@ -156,7 +172,7 @@ public class VideoAnalysisConsumer
       }
       if (!mediaService.exists(mediaId)) return;
       if (attempt > MAX_DELIVERY_ATTEMPTS) throw new IllegalStateException("执行次数已达上限");
-      if (contentLock != null) {
+      if (contentLock != null && msg.getRunId() == null) {
         long beforeWait = remainingTaskMillis(msg);
         contentAcquired =
             contentLock.tryLock(Math.min(CONTENT_LOCK_MAX_MS, beforeWait), TimeUnit.MILLISECONDS);

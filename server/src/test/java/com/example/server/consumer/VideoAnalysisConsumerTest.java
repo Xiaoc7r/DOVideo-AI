@@ -24,6 +24,8 @@ class VideoAnalysisConsumerTest {
     consumer.prepareStart(brokerConsumer);
     verify(brokerConsumer).setConsumeThreadMin(2);
     verify(brokerConsumer).setConsumeThreadMax(2);
+    verify(brokerConsumer).setPullBatchSize(2);
+    verify(brokerConsumer).setPullThresholdForQueue(4);
   }
 
   private final AiService ai = mock(AiService.class);
@@ -251,21 +253,36 @@ class VideoAnalysisConsumerTest {
   }
 
   @Test
-  void sharedLockWaitIsBoundedByRemainingRunTime() throws Exception {
+  void sharedContentDoesNotBlockOrConsumeDurableAttempt() throws Exception {
     var hash = "c".repeat(32);
     var content = mock(RLock.class);
     when(redisson.getLock(AnalysisTaskKeys.lock(hash, AnalysisTaskKeys.goalDigest("goal"))))
         .thenReturn(content);
     var msg = new AnalysisTaskMsg(7L, AnalysisTaskMsg.START_ANALYSIS, hash, "goal");
     msg.setRunId("bounded");
+    msg.setDeadlineEpochMs(System.currentTimeMillis() + 5000);
+    assertDoesNotThrow(() -> consumer.onMessage(msg));
+    verify(content).tryLock();
+    verifyNoMoreInteractions(content);
+    verify(runs).deferForContent(anyString(), eq("bounded"));
+    verifyNoMoreInteractions(runs);
+    verifyNoInteractions(ai, mq, media, failures);
+    verify(lock).unlock();
+  }
+
+  @Test
+  void legacySharedLockWaitStillRespectsDeadline() throws Exception {
+    var hash = "c".repeat(32);
+    var content = mock(RLock.class);
+    when(redisson.getLock(AnalysisTaskKeys.lock(hash, AnalysisTaskKeys.goalDigest("goal"))))
+        .thenReturn(content);
+    var msg = new AnalysisTaskMsg(7L, AnalysisTaskMsg.START_ANALYSIS, hash, "goal");
     when(media.exists(7L)).thenReturn(true);
-    when(runs.begin(anyString(), eq("bounded"))).thenReturn(1);
     msg.setDeadlineEpochMs(System.currentTimeMillis() + 5000);
     assertDoesNotThrow(() -> consumer.onMessage(msg));
     verify(content)
         .tryLock(
-            longThat(millis -> millis > 0 && millis <= 5000),
-            eq(java.util.concurrent.TimeUnit.MILLISECONDS));
+            longThat(ms -> ms > 0 && ms <= 5000), eq(java.util.concurrent.TimeUnit.MILLISECONDS));
     verify(failures)
         .recordAndFinish(
             eq(msg),

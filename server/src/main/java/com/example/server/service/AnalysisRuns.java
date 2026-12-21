@@ -132,6 +132,22 @@ public class AnalysisRuns {
         == 1;
   }
 
+  /** Fence a late broker ACK without spending an execution attempt or moving the run deadline. */
+  public void deferForContent(String key, String id) {
+    int seconds = java.util.concurrent.ThreadLocalRandom.current().nextInt(8, 17);
+    if (db.update(
+            """
+        UPDATE analysis_runs SET next_send=TIMESTAMPADD(SECOND,?,NOW(3)),delivery_seq=delivery_seq+1
+        WHERE task_key=? AND run_id=? AND (lease_until IS NULL OR lease_until<=NOW(3))
+        AND CAST(message->>'$.deadlineEpochMs' AS UNSIGNED)>?
+        """,
+            seconds,
+            key,
+            id,
+            System.currentTimeMillis())
+        == 1) OperationCounter.CONTENT_DEFERRALS.increment();
+  }
+
   public void release(String id, int attempt) {
     db.update(
         "UPDATE analysis_runs SET lease_until=NULL,next_send=NOW(3)+INTERVAL 30 SECOND WHERE run_id=? AND attempts=?",
