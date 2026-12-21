@@ -195,6 +195,9 @@ button:is(.primary, .auth-btn):hover:not(:disabled),
   align-items: center;
   gap: 8px;
 }
+.task-jump {
+  padding-inline: 0;
+}
 .status-pill:before,
 .media-status:before {
   content: '';
@@ -691,6 +694,10 @@ button:is(.primary, .auth-btn):hover:not(:disabled),
   .auth-btn {
     font-size: 13px;
     padding: 6px 9px;
+  }
+  .task-jump {
+    min-height: 32px;
+    margin-top: -6px;
   }
   .status-pill {
     position: absolute;

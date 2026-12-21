@@ -85,6 +85,8 @@ test('login needs separate upload confirmation and only the current run can fini
     switch (url.pathname) {
       case '/user/login':
         return ok({ token: 'fixture', userInfo: { id: 1, nickname: '演示' } })
+      case '/analysis/active-tasks':
+        return route.fulfill({ json: [] })
       case '/media/list':
         return ok([media])
       case '/media/playback':
@@ -151,6 +153,8 @@ test('refresh follows the import receipt without storing the submitted URL or is
     switch (url.pathname) {
       case '/user/login':
         return ok({ token: 'fixture', userInfo: { id: 3, nickname: '用户' } })
+      case '/analysis/active-tasks':
+        return route.fulfill({ json: [] })
       case '/media/list':
         return ok(
           calls.includes('GET') ? [{ id: 1, filename: 'restored.webm', status: 'COMPLETED' }] : [],
@@ -187,6 +191,8 @@ test('changing media during classification keeps the first task alive and the se
     switch (url.pathname) {
       case '/user/login':
         return ok({ token: 'fixture', userInfo: { id: 2, nickname: '用户' } })
+      case '/analysis/active-tasks':
+        return route.fulfill({ json: [] })
       case '/media/list':
         return ok(
           [1, 2].map((id) => ({ id, filename: 'course-' + id + '.webm', status: 'COMPLETED' })),
@@ -234,4 +240,94 @@ test('changing media during classification keeps the first task alive and the se
   } finally {
     pending.resolve()
   }
+})
+
+test('an authenticated reload recovers off-page jobs across narrow screens without repeating POST', async (t) => {
+  const calls = []
+  const name = '计算机网络期末复习 · ' + '传输层'.repeat(18) + '.mp4'
+  const tasks = [
+    {
+      id: 51,
+      filename: name,
+      type: 'ai',
+      mode: 'REVIEW',
+      goal: '核对握手顺序和时间戳',
+      runId: 'origin',
+      state: 'RETRYING',
+    },
+    {
+      id: 51,
+      filename: name,
+      type: 'ai',
+      mode: 'LEARNING',
+      goal: '整理笔记和练习题',
+      runId: 'another',
+      state: 'PROCESSING',
+    },
+    { id: 77, filename: '组会记录.mp4', type: 'text', state: 'ACTIVE' },
+  ]
+  const { page } = await openPage(t, async (route, url) => {
+    const ok = (data) => route.fulfill({ json: { code: 0, message: 'ok', data } })
+    if (url.pathname !== '/user/login') calls.push([route.request().method(), url])
+    switch (url.pathname) {
+      case '/user/login':
+        return ok({ token: 'fixture', userInfo: { id: 2, nickname: '用户' } })
+      case '/media/list':
+        return ok([{ id: 1, filename: '第一页的视频.webm', status: 'COMPLETED' }])
+      case '/analysis/active-tasks':
+        return ok(tasks)
+      case '/media/playback':
+        return ok(origin + '/tree-lesson.webm')
+      case '/analysis/analysis-status':
+        return ok({ state: 'COMPLETED', runId: 'origin', result: '恢复指定的分析结果' })
+      case '/analysis/transcription-status':
+        return ok({ state: 'FAILED', message: '本次转写未完成' })
+      case '/analysis/agent-plan':
+      case '/analysis/agent-trace':
+      case '/analysis/agent-evaluation':
+        return ok(null)
+      case '/user/logout':
+        return ok(null)
+      default:
+        return route.abort()
+    }
+  })
+  await signIn(page)
+  await page.reload()
+  const rows = page.locator('.task-row')
+  await rows.last().waitFor()
+  assert.equal(await rows.count(), 3)
+  await page.locator('.task-overview summary').click()
+  await rows.first().waitFor({ state: 'hidden' })
+  await page.getByRole('button', { name: '后台任务 3' }).click()
+  await rows.first().waitFor()
+  assert.equal(
+    await page.locator('.task-overview summary').evaluate((el) => el === document.activeElement),
+    true,
+  )
+  for (const width of [1232, 390, 320]) {
+    await page.setViewportSize({ width, height: 780 })
+    assert.equal(
+      await page.locator('.task-overview').evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      true,
+    )
+    assert.equal(
+      await rows.evaluateAll((els) => els.every((el) => el.scrollWidth <= el.clientWidth + 1)),
+      true,
+    )
+  }
+  await rows.first().focus()
+  await page.keyboard.press('Enter')
+  await page.getByText('恢复指定的分析结果', { exact: true }).first().waitFor()
+  const status = calls.find(([, url]) => url.pathname === '/analysis/analysis-status')[1]
+  assert.equal(status.searchParams.get('mode'), 'REVIEW')
+  assert.equal(status.searchParams.get('id'), '51')
+  assert.equal(status.searchParams.get('goal'), tasks[0].goal)
+  await page.keyboard.press('Escape')
+  await rows.last().click()
+  await page.getByText('本次转写未完成', { exact: true }).first().waitFor()
+  assert.ok(calls.every(([method]) => method === 'GET'))
+  await page.keyboard.press('Escape')
+  await page.locator('.logout-btn').click()
+  await page.locator('.task-overview').waitFor({ state: 'detached' })
 })

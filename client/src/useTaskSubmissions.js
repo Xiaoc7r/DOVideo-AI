@@ -29,6 +29,9 @@ export function useTaskSubmissions({
       id: panel.mediaId,
       type: panel.type,
       pending: true,
+      filename: panel.filename,
+      mode: panel.analysisMode,
+      goal: panel.goal,
     })),
   )
   function cancel(mediaId) {
@@ -105,10 +108,10 @@ export function useTaskSubmissions({
       if (!current()) return
       if (!response.ok && response.status !== 409) throw new Error(await response.text())
       panel.statusMessage = '分析任务已提交，正在等待进度'
-      startTaskStream(id, 'ai', goal, mode, response.headers.get('X-Analysis-Run'))
+      startTaskStream(id, 'ai', goal, mode, response.headers.get('X-Analysis-Run'), panel.filename)
       if (visible()) void refreshAgentMeta(id, goal, false, mode)
     })
-  const transcribe = (panel) =>
+  const transcribe = (panel, readOnly = false) =>
     run(panel, async ({ current, signal, visible }) => {
       const id = panel.mediaId
       if (taskStreams.has(id, 'text')) {
@@ -129,6 +132,12 @@ export function useTaskSubmissions({
       }
       if (!['PROCESSING', 'QUEUED'].includes(status.state)) {
         if (status.state === 'FAILED') panel.content = status.result || ''
+        if (readOnly) {
+          panel.loading = false
+          panel.statusMessage = ''
+          panel.error = status.message || '没有可用的转写结果，请从视频资料库重新提取'
+          return
+        }
         const submitted = await apiRequest('/analysis/transcribe?id=' + id, {
           method: 'POST',
           signal,
@@ -137,7 +146,7 @@ export function useTaskSubmissions({
         if (!submitted.ok && submitted.status !== 409) throw new Error(await submitted.text())
       }
       panel.statusMessage = '转写任务已提交，正在等待进度'
-      startTaskStream(id, 'text')
+      startTaskStream(id, 'text', '', 'GENERAL', null, panel.filename)
     })
   const revise = (panel, tasks) =>
     run(panel, async ({ current, signal }) => {
@@ -171,7 +180,14 @@ export function useTaskSubmissions({
         streamOffline: false,
         streamRetry: 0,
       })
-      startTaskStream(mediaId, 'ai', goal, analysisMode, response.headers.get('X-Analysis-Run'))
+      startTaskStream(
+        mediaId,
+        'ai',
+        goal,
+        analysisMode,
+        response.headers.get('X-Analysis-Run'),
+        panel.filename,
+      )
     })
   return {
     analyze,

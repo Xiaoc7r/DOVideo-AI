@@ -7,11 +7,15 @@ import { isTerminalStatus } from './taskEventsPolicy.js'
  * onActiveChange 让界面（例如资料库卡片）能感知“哪些视频正在跑任务”，
  * 用户关掉侧边栏之后仍然看得到任务在进行。
  */
-export function createTaskStreams({ onActiveChange = () => {} } = {}) {
+export function createTaskStreams({
+  onActiveChange = () => {},
+  onTerminal,
+  onPark,
+  isFocused,
+} = {}) {
   const streams = new Map()
   const keyOf = (id, type, scope = '') => `${type}:${id}:${scope}`
-  const publish = () =>
-    onActiveChange([...streams.values()].map(({ id, type, scope }) => ({ id, type, scope })))
+  const publish = () => onActiveChange([...streams.values()].map(({ task }) => ({ ...task })))
 
   const stop = (id, type, scope = '') => {
     const key = keyOf(id, type, scope)
@@ -40,16 +44,37 @@ export function createTaskStreams({ onActiveChange = () => {} } = {}) {
     if (changed) publish()
   }
 
-  const start = (id, type, scope, path, onEvent, onError) => {
+  const start = (id, type, scope, path, onEvent, onError, filename) => {
     const key = keyOf(id, type, scope)
     streams.get(key)?.controller.abort()
+    // Keep HTTP/1 connections available for browsing, uploads and status snapshots.
+    // A parked task remains in MySQL. Opening it promotes it back to a live stream.
+    if (onPark && !streams.has(key) && streams.size >= 3) {
+      const victim = [...streams.values()].find(({ task }) => !isFocused?.(task))
+      if (victim) {
+        const { task } = victim
+        stop(task.id, task.type, task.scope)
+        onPark(task)
+      }
+    }
     const controller = new AbortController()
     const isCurrentSession = captureAuthSession()
-    streams.set(key, { controller, id, type, scope })
+    const params = new URLSearchParams(path.split('?')[1])
+    let runId = params.get('runId')
+    const task = {
+      id,
+      type,
+      scope,
+      filename,
+      runId,
+      goal: params.get('goal'),
+      mode: params.get('mode'),
+      state: 'ACTIVE',
+    }
+    streams.set(key, { controller, id, task })
     publish()
     let reconnectAttempt = 0
     let previousStage
-    let runId = new URLSearchParams(path.split('?')[1]).get('runId')
     const isActive = () =>
       !controller.signal.aborted &&
       streams.get(key)?.controller === controller &&
@@ -101,6 +126,13 @@ export function createTaskStreams({ onActiveChange = () => {} } = {}) {
               if (!runId && event.runId) {
                 runId = event.runId
                 path += (path.includes('?') ? '&' : '?') + 'runId=' + encodeURIComponent(runId)
+              }
+              if (event.state === 'COMPLETED' || event.state === 'FAILED') {
+                onTerminal?.({ ...task, runId, state: event.state })
+              } else if (task.state !== event.state || task.runId !== runId) {
+                task.state = event.state
+                task.runId = runId
+                publish()
               }
               if (event.stage && previousStage && event.stage !== previousStage)
                 reconnectAttempt = 0

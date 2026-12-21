@@ -99,18 +99,22 @@ const statusClass = computed(() =>
 const statusLabel = computed(() =>
   props.task?.pending
     ? '提交中'
-    : props.task
-      ? props.task.type === 'ai'
-        ? '分析中'
-        : '转写中'
-      : mediaStatusLabel(props.item.status),
+    : props.task?.state === 'QUEUED'
+      ? '排队中'
+      : props.task?.state === 'RETRYING'
+        ? '等待重试'
+        : props.task
+          ? props.task.type === 'ai'
+            ? '分析中'
+            : '转写中'
+          : mediaStatusLabel(props.item.status),
 )
 const statusTitle = computed(() =>
   !props.task
     ? null
     : props.task.type === 'ai'
-      ? 'AI 分析正在后台执行，完成后会提示你'
-      : '文字提取正在后台执行，完成后会提示你',
+      ? '可在后台任务中查看分析进度'
+      : '可在后台任务中查看转写进度',
 )
 const actionTitle = (label) =>
   props.item.status === 'COMPLETED' ? null : `视频尚未处理完成，暂时无法${label}`

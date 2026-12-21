@@ -9,11 +9,19 @@
           >
           <div class="nav-controls">
             <span
-              v-if="isOffline || uploading || importMessage || activeTasks.length"
+              v-if="isOffline || uploading || importMessage"
               class="status-pill"
               role="status"
               >{{ systemStatusText }}</span
             >
+            <button
+              v-else-if="activeTasks.length"
+              class="status-pill task-jump"
+              aria-controls="background-tasks"
+              @click="overviewPanel?.reveal()"
+            >
+              {{ systemStatusText }}
+            </button>
             <a v-if="DEMO_MODE" class="exit-demo" href="./"
               >退出示例 <Icon name="next" :size="16"
             /></a>
@@ -98,6 +106,18 @@
         <button v-if="audioDownload" class="cyber-btn" @click="audioDownload.abort()">
           取消音频下载 {{ audioBytes ? formatBytes(audioBytes) : '' }}
         </button>
+        <TaskOverview
+          ref="overviewPanel"
+          v-if="
+            currentUser && !DEMO_MODE && (activeTasks.length || recentTasks.length || taskSyncError)
+          "
+          :tasks="activeTasks"
+          :recent="recentTasks"
+          :sync-error="taskSyncError"
+          @open="viewTask"
+          @clear="overview.clearRecent"
+          @refresh="overview.refresh"
+        />
         <section v-if="currentUser" class="workspace-section">
           <div class="section-header">
             <div class="library-title">
@@ -122,7 +142,7 @@
               @delete="deleteItem"
               @download="downloadAudio"
               @transcribe="transcribe"
-              @analyze="openAgent"
+              @analyze="openLibraryItem"
             />
           </div>
           <div v-if="listLoading" class="library-empty" role="status">正在加载视频…</div>
@@ -213,6 +233,8 @@ import { useMediaLibrary } from './useMediaLibrary.js'
 import { createTaskStreams } from './taskEvents'
 import { useAnalysisWorkspace } from './useAnalysisWorkspace'
 import MediaCard from './components/MediaCard.vue'
+import TaskOverview from './components/TaskOverview.vue'
+import { useTaskOverview } from './useTaskOverview.js'
 
 // --- 变量定义 ---
 const DEMO_MODE = new URLSearchParams(window.location.search).has('demo')
@@ -235,7 +257,7 @@ const AnalysisPanel = defineAsyncComponent({
 const deletingId = ref(null)
 const isOffline = ref(typeof navigator !== 'undefined' && navigator.onLine === false)
 const streamingTasks = ref([])
-const activeTasks = computed(() => [...workspace.pendingTasks.value, ...streamingTasks.value])
+const overviewPanel = ref(null)
 const currentUser = ref(null)
 const showAuthModal = ref(false)
 const authMode = ref('login')
@@ -244,6 +266,14 @@ const authMessage = ref('')
 const authError = ref(false)
 const authForm = ref({ username: '', password: '', nickname: '' })
 const taskStreams = createTaskStreams({
+  onTerminal: (task) => overview.finish(task),
+  onPark: (task) => overview.park(task),
+  isFocused: (task) =>
+    sidebar.value.visible &&
+    task.id === sidebar.value.mediaId &&
+    task.type === sidebar.value.type &&
+    (task.type === 'text' ||
+      (task.goal === sidebar.value.goal && task.mode === sidebar.value.analysisMode)),
   onActiveChange: (tasks) => {
     streamingTasks.value = tasks
   },
@@ -258,7 +288,7 @@ const activeTaskByMedia = computed(() => {
   const tasks = new Map()
   for (const task of activeTasks.value) {
     const key = String(task.id)
-    if (!tasks.has(key)) tasks.set(key, task)
+    if (!tasks.has(key) || task.type === 'ai') tasks.set(key, task)
   }
   return tasks
 })
@@ -306,6 +336,21 @@ const {
   resetWorkspace,
   discardMediaWorkspace,
 } = workspace
+const overview = useTaskOverview({
+  currentUser,
+  demo: DEMO_MODE,
+  streaming: streamingTasks,
+  pending: workspace.pendingTasks,
+})
+const { active: activeTasks, ended: recentTasks, error: taskSyncError } = overview
+function viewTask(task) {
+  if (task.type === 'text') return transcribe(task.id, task)
+  return openAgent(task, task)
+}
+function openLibraryItem(item) {
+  const task = activeTaskByMedia.value.get(String(item.id))
+  return task?.type === 'ai' ? openAgent(item, task) : openAgent(item)
+}
 const {
   videoUrl,
   importMessage,
@@ -381,6 +426,7 @@ const deleteItem = async (item) => {
     if (res.ok) {
       showMsg(`已删除 ${item.filename}`)
       removeMedia(item.id)
+      overview.forget(item.id)
       discardMediaWorkspace(item.id)
     } else {
       showMsg('❌ ' + text, true)
@@ -546,6 +592,7 @@ const handleAuthExpired = () => {
 
 const handleOnline = () => {
   isOffline.value = false
+  void overview.refresh()
   if (importPaused.value) void resumeImport()
   showMsg('网络已恢复，正在同步最新状态')
   if (!DEMO_MODE && currentUser.value) fetchList()

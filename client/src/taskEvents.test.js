@@ -88,3 +88,48 @@ test('a stopped pending request cannot report a late terminal HTTP error', async
   await flush()
   assert.deepEqual(errors, [])
 })
+
+test('a fourth stream parks the oldest background job without stealing the focused stream', async () => {
+  globalThis.localStorage = { getItem: () => 'token' }
+  const parked = [],
+    signals = []
+  globalThis.fetch = async (path, options) => {
+    signals.push(options.signal)
+    return new Promise((_, reject) =>
+      options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }),
+    )
+  }
+  let live = []
+  const pool = createTaskStreams({
+    onPark: (t) => parked.push(t),
+    isFocused: (t) => t.id === 1,
+    onActiveChange: (items) => (live = items),
+  })
+  try {
+    for (const id of [1, 2, 3, 4])
+      pool.start(
+        id,
+        'ai',
+        'LEARNING:x',
+        '/events?mode=LEARNING&goal=x&runId=r' + id,
+        () => {},
+        () => {},
+        'course' + id,
+      )
+    assert.deepEqual(
+      live.map((t) => t.id),
+      [1, 3, 4],
+    )
+    assert.equal(parked.length, 1)
+    assert.equal(parked[0].runId, 'r2')
+    assert.equal(parked[0].filename, 'course2')
+    assert.deepEqual(
+      signals.map((s) => s.aborted),
+      [false, true, false, false],
+    )
+  } finally {
+    pool.stopAll()
+  }
+  await flush()
+  assert.equal(live.length, 0)
+})
