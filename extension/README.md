@@ -41,6 +41,7 @@ extension/
 ├── lib/
 │   ├── config.js       # API_BASE 常量
 │   ├── urlParser.js    # 站点识别（纯函数）
+│   ├── sseRetry.js     # 网页和扩展共享的断线退避、离线等待与取消逻辑
 │   ├── sseParser.js    # SSE 增量分帧解析（纯函数）
 │   ├── stageProgress.js # 后端 TaskStage 到五阶段时间线的映射
 │   ├── markdown.js     # 安全 Markdown 解析（纯函数）
