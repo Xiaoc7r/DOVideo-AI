@@ -176,7 +176,8 @@ def exercise():
         raise AssertionError("task list must require authentication")
     except urllib.error.HTTPError as exc:
         assert exc.code == 401
-    token = api("/user/login", "POST", account)["token"]
+    login = api("/user/login", "POST", account)
+    token = login["token"]
     assert api("/analysis/active-tasks") == []
     video = Path("sample.mp4").read_bytes()
     digest = hashlib.sha256(hashlib.sha256(video).digest()).hexdigest()
@@ -206,6 +207,15 @@ def exercise():
             assert json.load(exc)["code"] == 42901
         metrics = scrape()
         assert int(metrics["dovideo_analysis_rejections_total"]) == 1
+        # A rejected queue insertion must not consume the user's or the global AI allowance.
+        for key in ("global", "user:" + str(login["userInfo"]["id"])):
+            count = subprocess.run(
+                ["docker", "compose", "exec", "-T", "redis", "sh", "-c",
+                 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli --raw SCARD "$1"',
+                 "sh", "limit:{ai}:" + key + ":tickets"],
+                capture_output=True, text=True, check=True, timeout=10)
+            assert count.stdout.strip() == "1", "unexpected AI reservation count"
+        print("PASS: rejected submission refunded both AI quota tickets")
         assert int(metrics["dovideo_awaiting_consumer"]) == 1
         assert api("/analysis/analysis-status", **goal)["state"] in ("QUEUED", "PROCESSING")
         # Admission commits independently of the relay, even with the broker down.

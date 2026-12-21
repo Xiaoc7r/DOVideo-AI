@@ -18,8 +18,7 @@ import org.springframework.stereotype.Service;
 public class AnalysisDispatchService {
 
   private static final Logger log = LoggerFactory.getLogger(AnalysisDispatchService.class);
-  private static final int USER_REQUESTS_PER_MINUTE = 5;
-  private static final int GLOBAL_REQUESTS_PER_MINUTE = 30;
+  private final AiQuota quota;
 
   private final AiService aiService;
   private final MediaService mediaService;
@@ -38,6 +37,7 @@ public class AnalysisDispatchService {
     this.aiService = aiService;
     this.mediaService = mediaService;
     this.redisTemplate = redisTemplate;
+    this.quota = new AiQuota(redisTemplate);
     this.runs = runs;
     this.taskEventService = taskEventService;
     this.checkpoints = checkpoints;
@@ -85,10 +85,11 @@ public class AnalysisDispatchService {
             revision == null && !refresh ? contentHash(id) : "media-" + id,
             goal,
             resolved.name());
+    AiQuota.Ticket ticket = null;
     try {
       if (isActive(id, goal, resolved)) return new Submission(SubmissionResult.DUPLICATE, null);
-      if (!tryAcquireQuota(file.getUserId()))
-        return new Submission(SubmissionResult.RATE_LIMITED, null);
+      ticket = quota.reserve(file.getUserId());
+      if (ticket == null) return new Submission(SubmissionResult.RATE_LIMITED, null);
       runs.create(
           key,
           msg,
@@ -102,8 +103,10 @@ public class AnalysisDispatchService {
           null);
     } catch (BusinessException rejected) {
       // Capacity rejections never replace the last successful checkpoint or emit a failed run.
+      quota.refund(ticket);
       throw rejected;
     } catch (org.springframework.dao.DuplicateKeyException duplicate) {
+      quota.refund(ticket);
       return new Submission(SubmissionResult.DUPLICATE, null);
     } catch (RuntimeException e) {
       log.error("analysis_dispatch_failed mediaId={}", id, e);
@@ -162,7 +165,7 @@ public class AnalysisDispatchService {
   /** 追问和证据检索同样会触发模型调用，统一复用分析配额，避免绕过成本护栏。 */
   public void requireAiQuota(Long userId) {
     try {
-      if (!tryAcquireQuota(userId)) {
+      if (quota.reserve(userId) == null) {
         throw new BusinessException(ErrorCode.RATE_LIMITED, "AI 请求过于频繁，请稍后再试");
       }
     } catch (BusinessException e) {
@@ -171,26 +174,6 @@ public class AnalysisDispatchService {
       log.warn("ai_rate_limiter_unavailable userId={}", userId, e);
       throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "AI 服务限流器暂不可用，请稍后再试");
     }
-  }
-
-  private boolean tryAcquireQuota(Long userId) {
-    // Check both counters before charging either. The common hash tag keeps both keys on one shard.
-    var script =
-        new org.springframework.data.redis.core.script.DefaultRedisScript<Long>(
-            """
- local function used(k) return tonumber(redis.call('get',k) or '0') end
- if used(KEYS[1])>=tonumber(ARGV[1]) or used(KEYS[2])>=tonumber(ARGV[2]) then return 0 end
- for _,k in ipairs(KEYS) do if redis.call('incr',k)==1 then redis.call('expire',k,60) end end
- return 1
- """,
-            Long.class);
-    return Long.valueOf(1)
-        .equals(
-            redisTemplate.execute(
-                script,
-                java.util.List.of("limit:{ai}:user:" + userId, "limit:{ai}:global"),
-                String.valueOf(USER_REQUESTS_PER_MINUTE),
-                String.valueOf(GLOBAL_REQUESTS_PER_MINUTE)));
   }
 
   private String contentHash(Long mediaId) {

@@ -110,6 +110,62 @@ class AnalysisDispatchServiceTest {
     verify(f.runs, never()).ready(any());
   }
 
+  @Test
+  void rejectedAdmissionRefundsOnlyItsOwnUserAndGlobalTicket() {
+    for (RuntimeException rejection :
+        java.util.List.of(
+            new org.springframework.dao.DuplicateKeyException("duplicate"),
+            new com.example.server.exception.BusinessException(
+                com.example.server.common.ErrorCode.QUEUE_FULL, "full"))) {
+      var f = fixture();
+      doThrow(rejection).when(f.runs).create(anyString(), any(), any(), isNull());
+      if (rejection instanceof org.springframework.dao.DuplicateKeyException)
+        assertEquals(
+            AnalysisDispatchService.SubmissionResult.DUPLICATE,
+            f.service.submit(media(), "goal", null));
+      else
+        assertSame(
+            rejection,
+            assertThrows(
+                com.example.server.exception.BusinessException.class,
+                () -> f.service.submit(media(), "goal", null)));
+      var tickets = org.mockito.ArgumentCaptor.forClass(Object[].class);
+      var keys = org.mockito.ArgumentCaptor.forClass(java.util.List.class);
+      verify(f.redis, times(2))
+          .execute(
+              any(org.springframework.data.redis.core.script.RedisScript.class),
+              keys.capture(),
+              tickets.capture());
+      var calls = tickets.getAllValues();
+      assertEquals(3, calls.getFirst().length);
+      assertArrayEquals(new Object[] {calls.getFirst()[2]}, calls.getLast());
+      assertEquals(
+          java.util.List.of("limit:{ai}:user:1:tickets", "limit:{ai}:global:tickets"),
+          keys.getValue());
+    }
+  }
+
+  @Test
+  void failedRefundDoesNotHideTheOriginalCapacityError() {
+    var f = fixture();
+    var full =
+        new com.example.server.exception.BusinessException(
+            com.example.server.common.ErrorCode.QUEUE_FULL, "full");
+    doThrow(full).when(f.runs).create(anyString(), any(), any(), isNull());
+    doReturn(1L)
+        .doThrow(new IllegalStateException("redis offline"))
+        .when(f.redis)
+        .execute(
+            any(org.springframework.data.redis.core.script.RedisScript.class),
+            anyList(),
+            any(Object[].class));
+    assertSame(
+        full,
+        assertThrows(
+            com.example.server.exception.BusinessException.class,
+            () -> f.service.submit(media(), "goal", null)));
+  }
+
   private Fixture fixture() {
     StringRedisTemplate redis = mock(StringRedisTemplate.class);
     doReturn(1L)
@@ -126,7 +182,8 @@ class AnalysisDispatchServiceTest {
             mock(AiService.class), mock(MediaService.class), redis, runs, events, checkpoints),
         runs,
         events,
-        checkpoints);
+        checkpoints,
+        redis);
   }
 
   private MediaFile media() {
@@ -140,7 +197,8 @@ class AnalysisDispatchServiceTest {
       AnalysisDispatchService service,
       AnalysisRuns runs,
       TaskEventService events,
-      AgentCheckpointService checkpoints) {}
+      AgentCheckpointService checkpoints,
+      StringRedisTemplate redis) {}
 
   @Test
   void identicalContentInDifferentMediaRecordsGetsIndependentTasksButSameMediaCannotOverlap() {
