@@ -14,13 +14,13 @@ import {
   DEFAULT_GOAL,
   ANALYSIS_MODES,
   GOAL_PRESETS,
-  analysisScope,
   loadGoalDraft,
   loadModeDraft,
   saveGoalDraft,
   saveModeDraft,
   clearDraft,
 } from './analysisGoals.js'
+import { createProgressHandler } from './workspaceProgress.js'
 import { useTaskSubmissions } from './useTaskSubmissions.js'
 
 const STAGE_LABELS = {
@@ -115,7 +115,14 @@ export function useAnalysisWorkspace({
   }
 
   const closeSidebar = () => {
-    if (!demoMode && sidebar.value.type === 'ai' && sidebar.value.mediaId) {
+    if (
+      !demoMode &&
+      sidebar.value.type === 'ai' &&
+      sidebar.value.mediaId &&
+      (!sidebar.value.restoredTask ||
+        sidebar.value.restoredTask.goal !== sidebar.value.goal ||
+        sidebar.value.restoredTask.mode !== sidebar.value.analysisMode)
+    ) {
       // goal 与 mode 一起持久化:二者共同决定任务身份,重开时必须成对恢复,
       // 否则会用错模式去查状态,导致"上次的非通用分析结果查不到"。
       saveGoalDraft(sidebar.value.mediaId, sidebar.value.goal)
@@ -188,106 +195,14 @@ export function useAnalysisWorkspace({
     if (includeEvaluation && evaluation) sidebar.value.evaluation = evaluation
   }
 
-  const startTaskStream = (id, type, goal = '', analysisMode = 'GENERAL', runId) => {
-    const isCurrentSession = captureAuthSession()
-    const resolvedMode = analysisMode || 'GENERAL'
-    const scope = type === 'ai' ? analysisScope(goal, resolvedMode) : ''
-    const isCurrentTask = () =>
-      isCurrentSession() &&
-      isCurrentWorkspace(
-        id,
-        type,
-        type === 'ai' ? goal : null,
-        type === 'ai' ? resolvedMode : null,
-      ) &&
-      (type !== 'ai' || sidebar.value.mode === 'result')
-    const taskLabel = type === 'ai' ? 'AI 分析' : '文字提取'
-    const finish = async (result, failed = false, signal, previous) => {
-      if (!isCurrentSession() || signal?.aborted) return
-      const watching = sidebar.value.visible && isCurrentTask()
-      if (watching) {
-        sidebar.value.content = failed ? previous || sidebar.value.content : result
-        sidebar.value.loading = false
-        sidebar.value.statusMessage = ''
-        sidebar.value.streamOffline = false
-        sidebar.value.streamRetry = 0
-        sidebar.value.error = failed ? result : ''
-        if (failed && !sidebar.value.content && type === 'ai') sidebar.value.mode = 'compose'
-        if (type === 'ai' && !failed) void refreshAgentMeta(id, goal, true, resolvedMode)
-      }
-      if (!isCurrentSession() || signal?.aborted) return
-      // 用户可能已经关掉面板去看别的视频，带上文件名才知道是哪个任务结束了。
-      const filename = watching ? '' : findMediaItem(id)?.filename || ''
-      const suffix = filename ? ` · ${filename}` : ''
-      showMessage(
-        failed
-          ? `${taskLabel}失败${suffix}：${result || '请稍后重试'}`
-          : `${taskLabel}完成${suffix}`,
-        failed,
-      )
-    }
-
-    const params = new URLSearchParams({ id: String(id) })
-    if (type === 'ai') {
-      params.set('goal', goal)
-      params.set('mode', resolvedMode)
-      if (runId) params.set('runId', runId)
-    }
-    const path =
-      type === 'ai'
-        ? `/analysis/analysis-events?${params}`
-        : `/analysis/transcription-events?${params}`
-
-    taskStreams.start(
-      id,
-      type,
-      scope,
-      path,
-      async (status, signal) => {
-        if (!isCurrentSession() || signal?.aborted) return
-        if (isCurrentTask()) {
-          // 收到任何事件都说明连接是通的，先把“重连中”提示撤掉。
-          sidebar.value.streamOffline = false
-          sidebar.value.streamRetry = 0
-          if (status.message && (status.state === 'PROCESSING' || status.state === 'QUEUED')) {
-            sidebar.value.statusMessage = status.message
-          }
-        }
-        if (
-          type === 'ai' &&
-          status.stage === 'PLAN_COMPLETED' &&
-          status.state === 'PROCESSING' &&
-          isCurrentTask()
-        ) {
-          void refreshAgentMeta(id, goal, false, resolvedMode)
-        }
-        if (!isCurrentSession() || signal?.aborted) return
-        if (status.state === 'COMPLETED') {
-          await finish(status.result || (type === 'ai' ? '分析完成' : ''), false, signal)
-        } else if (status.state === 'FAILED') {
-          await finish(status.message || '任务执行失败', true, signal, status.result)
-        }
-      },
-      (error, attempt, terminal = false) => {
-        // isCurrentTask 保证用户已切换视频或关闭面板时，旧任务的错误不会写到新页面上。
-        if (terminal) {
-          console.warn('task event stream stopped', error)
-          if (!isCurrentTask()) return
-          sidebar.value.streamOffline = false
-          sidebar.value.streamRetry = 0
-          sidebar.value.loading = false
-          sidebar.value.error = error?.message || '任务事件流已断开，请稍后重试'
-          sidebar.value.statusMessage = ''
-          if (type === 'ai') sidebar.value.mode = 'compose'
-          return
-        }
-        console.warn('task event stream reconnecting', error)
-        if (!isCurrentTask()) return
-        sidebar.value.streamOffline = true
-        sidebar.value.streamRetry = attempt || 1
-      },
-    )
-  }
+  const startTaskStream = createProgressHandler({
+    sidebar,
+    taskStreams,
+    isCurrentWorkspace,
+    refreshAgentMeta,
+    findMediaItem,
+    showMessage,
+  })
 
   const submissions = useTaskSubmissions({
     sidebar,
@@ -308,8 +223,8 @@ export function useAnalysisWorkspace({
     return true
   }
 
-  const transcribe = async (id) => {
-    const item = findMediaItem(id)
+  const transcribe = async (id, task = null) => {
+    const item = task || findMediaItem(id)
     if (demoMode) {
       openSidebar('text', 'ASR 转写结果')
       sidebar.value.content = item?.transcriptText || DEMO_ITEM.transcriptText
@@ -319,23 +234,34 @@ export function useAnalysisWorkspace({
     if (reconnect(id, 'text')) return
     openSidebar('text', item?.filename ? '全量文字提取 · ' + item.filename : '全量文字提取')
     sidebar.value.mediaId = id
-    return submissions.transcribe(sidebar.value)
+    sidebar.value.filename = item?.filename
+    return submissions.transcribe(sidebar.value, !!task)
   }
 
-  const openAgent = async (item) => {
-    if (reconnect(item.id, 'ai')) return
+  const openAgent = async (item, task = null) => {
+    const pending = submissions.find(item.id, 'ai')
+    if (
+      (!task ||
+        task.pending ||
+        (pending?.goal === task.goal && pending?.analysisMode === task.mode)) &&
+      reconnect(item.id, 'ai')
+    )
+      return
     workspaceVersion += 1
     historyRequestVersion++
     const isCurrent = captureWorkspace()
     evidenceRequestVersion += 1
-    const goal = demoMode ? DEFAULT_GOAL : loadGoalDraft(item.id)
+    const goal = demoMode ? DEFAULT_GOAL : task?.goal || loadGoalDraft(item.id)
     // 恢复上次使用的模式,与 goal 一起构成任务身份;缺省为通用模式。
-    const analysisMode = demoMode ? 'LEARNING' : loadModeDraft(item.id)
+    const analysisMode = demoMode ? 'LEARNING' : task?.mode || loadModeDraft(item.id)
     sidebar.value = {
       ...createSidebarState(),
       visible: true,
       title: `Video Agent · ${item.filename}`,
       mediaId: item.id,
+      filename: item.filename,
+      restoredTask: task,
+      ...(task && { mode: 'result', loading: true, statusMessage: '正在读取任务状态…' }),
       goal,
       analysisMode,
     }
@@ -367,6 +293,11 @@ export function useAnalysisWorkspace({
       )
         return
 
+      if (task) Object.assign(sidebar.value, { loading: false, statusMessage: '', mode: 'compose' })
+      if (task?.runId && status.runId && task.runId !== status.runId) {
+        sidebar.value.error = '同一目标已有更新的任务，请查看最新进度'
+        return
+      }
       if (status.state === 'COMPLETED') {
         sidebar.value.mode = 'result'
         sidebar.value.content = status.result || ''
@@ -376,7 +307,14 @@ export function useAnalysisWorkspace({
         sidebar.value.mode = 'result'
         sidebar.value.loading = true
         sidebar.value.statusMessage = status.message || '正在恢复上一次未完成的分析任务'
-        startTaskStream(item.id, 'ai', goal, analysisMode, status.runId)
+        startTaskStream(
+          item.id,
+          'ai',
+          goal,
+          analysisMode,
+          status.runId || task?.runId,
+          item.filename,
+        )
         await refreshAgentMeta(item.id, goal, false, analysisMode)
       } else if (status.state === 'FAILED') {
         if (status.result) {
@@ -394,6 +332,8 @@ export function useAnalysisWorkspace({
         sidebar.value.goal === goal &&
         sidebar.value.analysisMode === analysisMode
       ) {
+        if (task)
+          Object.assign(sidebar.value, { loading: false, statusMessage: '', mode: 'compose' })
         sidebar.value.error = error.message || '历史分析状态加载失败，可以重新提交'
       }
     }

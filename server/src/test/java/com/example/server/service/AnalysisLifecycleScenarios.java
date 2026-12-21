@@ -134,7 +134,7 @@ final class AnalysisLifecycleScenarios {
                 tx(
                     new com.example.server.repository.AgentCheckpointRepository(
                         redis, json, s.getMapper(AgentCheckpointMapper.class)))));
-    var runs = tx(new AnalysisRuns(db, json, mq, "test"));
+    var runs = tx(new AnalysisRuns(db, json, new QueueAdmission(db, 128, 16, 64, 4, 64, 10)));
     var failures =
         tx(
             new FailedAnalysisTaskService(
@@ -328,7 +328,15 @@ final class AnalysisLifecycleScenarios {
     var tx = new org.springframework.transaction.support.TransactionTemplate(tm);
     var ingest = mock(MediaIngestService.class);
     var paused = new java.util.ArrayDeque<Runnable>();
-    var first = new LinkImports(db, tx, ingest, media, store, paused::add);
+    var first =
+        new LinkImports(
+            new QueueAdmission(db, 128, 16, 64, 4, 64, 10),
+            db,
+            tx,
+            ingest,
+            media,
+            store,
+            paused::add);
     var url = "https://example.org/sample";
     String id = first.start(url, 1L).id();
     assertEquals(id, first.start(url, 1L).id());
@@ -337,7 +345,15 @@ final class AnalysisLifecycleScenarios {
     db.update(
         "UPDATE link_imports SET owner_token='lost',attempts=1,available=NOW(3)-INTERVAL 1 SECOND WHERE id=?",
         id);
-    var restarted = new LinkImports(db, tx, ingest, media, store, Runnable::run);
+    var restarted =
+        new LinkImports(
+            new QueueAdmission(db, 128, 16, 64, 4, 64, 10),
+            db,
+            tx,
+            ingest,
+            media,
+            store,
+            Runnable::run);
     var file = java.nio.file.Files.createTempFile("import-case-", ".mp4");
     try {
       when(ingest.download(eq(url), any()))

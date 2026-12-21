@@ -375,3 +375,55 @@ test('deleting during transcription preflight prevents late submission', async (
   assert.equal(w.starts.length, 0)
   assert.equal(w.pendingTasks.value.length, 0)
 })
+
+test('restoring a different goal follows its run without overwriting the current draft', async () => {
+  const w = setup()
+  const requests = []
+  globalThis.fetch = async (url, opts) => {
+    requests.push([url, opts.method])
+    if (url.startsWith('/analysis/analysis-status'))
+      return json({ state: 'QUEUED', runId: 'source' })
+    return json(null)
+  }
+  await w.openAgent(item)
+  w.sidebar.value.goal = 'Unfinished draft'
+  w.sidebar.value.analysisMode = 'REVIEW'
+  w.closeSidebar()
+  await w.openAgent(item, { goal: 'Original: aim', mode: 'LEARNING', runId: 'source' })
+  assert.equal(w.sidebar.value.goal, 'Original: aim')
+  assert.equal(w.sidebar.value.analysisMode, 'LEARNING')
+  assert.match(w.starts.at(-1)[3], /runId=source/)
+  w.closeSidebar()
+  await w.openAgent(item)
+  assert.equal(w.sidebar.value.goal, 'Unfinished draft')
+  assert.equal(w.sidebar.value.analysisMode, 'REVIEW')
+  assert.ok(requests.every(([, method]) => !method || method === 'GET'))
+})
+
+test('an old run never displays a newer result under the same goal', async () => {
+  const w = setup()
+  globalThis.fetch = async (url) =>
+    url.startsWith('/analysis/analysis-status')
+      ? json({ runId: 'changed', state: 'COMPLETED', result: 'must stay separate' })
+      : json(null)
+  await w.openAgent(item, { goal: 'Original', mode: 'LEARNING', runId: 'old' })
+  assert.match(w.sidebar.value.error, /已有更新/)
+  assert.doesNotMatch(w.sidebar.value.content || '', /must stay separate/)
+  assert.equal(w.starts.length, 0)
+})
+
+test('viewing a failed transcription shows the partial result without submitting it again', async () => {
+  let requests = 0
+  globalThis.fetch = async (url, opts) => {
+    requests++
+    assert.equal(opts.method, undefined)
+    return json({ state: 'FAILED', message: 'incomplete', result: 'partial transcript' })
+  }
+  const w = setup()
+  await w.transcribe(item.id, item)
+  assert.equal(w.sidebar.value.error, 'incomplete')
+  assert.equal(w.sidebar.value.content, 'partial transcript')
+  assert.equal(w.sidebar.value.loading, false)
+  assert.equal(requests, 1)
+  assert.equal(w.starts.length, 0)
+})

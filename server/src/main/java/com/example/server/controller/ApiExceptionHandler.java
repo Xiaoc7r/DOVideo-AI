@@ -39,6 +39,11 @@ public class ApiExceptionHandler {
   @ExceptionHandler(BusinessException.class)
   public ResponseEntity<Result<Void>> business(BusinessException error) {
     ErrorCode code = error.errorCode();
+    if (code == ErrorCode.USER_QUEUE_FULL || code == ErrorCode.QUEUE_FULL)
+      return ResponseEntity.status(code.httpStatus())
+          .header("Retry-After", "15")
+          .header("Cache-Control", "no-store")
+          .body(Result.error(code.code(), error.getMessage()));
     return build(code.httpStatus(), code.code(), safe(error.getMessage(), "请求处理失败"));
   }
 

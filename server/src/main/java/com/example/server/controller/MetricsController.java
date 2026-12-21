@@ -55,6 +55,20 @@ public class MetricsController {
               gauge(output, "stalled_imports", rs.getLong(3));
               gauge(output, "cleanup_retries", rs.getLong(4));
             });
+    db.query(
+        """
+      SELECT COUNT(*),COALESCE(GREATEST(0,TIMESTAMPDIFF(SECOND,MIN(created_at),NOW())),0),
+        (SELECT COUNT(*) FROM transcription_jobs),
+        (SELECT COUNT(*) FROM link_imports WHERE state='QUEUED')
+      FROM analysis_runs WHERE attempts=0
+      """,
+        (org.springframework.jdbc.core.RowCallbackHandler)
+            rs -> {
+              gauge(output, "awaiting_consumer", rs.getLong(1));
+              gauge(output, "oldest_wait_seconds", rs.getLong(2));
+              gauge(output, "pending_transcriptions", rs.getLong(3));
+              gauge(output, "pending_imports", rs.getLong(4));
+            });
     if (orphanCount >= 0) gauge(output, "orphan_checkpoints", orphanCount);
     gauge(output, "last_audit_seconds", lastAudit);
     return ResponseEntity.ok().header("Cache-Control", "no-store").body(output.toString());

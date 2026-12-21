@@ -171,7 +171,14 @@ def exercise():
     wait_ready()
     account = {"username": "integration", "nickname": "Test", "password": secrets.token_hex(12)}
     api("/user/register", "POST", account)
-    token = api("/user/login", "POST", account)["token"]
+    try:
+        api("/analysis/active-tasks")
+        raise AssertionError("task list must require authentication")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 401
+    login = api("/user/login", "POST", account)
+    token = login["token"]
+    assert api("/analysis/active-tasks") == []
     video = Path("sample.mp4").read_bytes()
     digest = hashlib.sha256(hashlib.sha256(video).digest()).hexdigest()
     session = api("/media/init-upload", "POST", filename="sample.mp4", totalChunks=1,
@@ -189,11 +196,43 @@ def exercise():
     goal = {"id": media, "goal": "会议决定", "mode": "GENERAL"}
     docker("stop", "-t", "5", "rmqbroker")
     try:
+        start = time.perf_counter()
         api("/analysis/ai", "POST", **goal)
+        print(f"BENCH broker-down admission={(time.perf_counter() - start) * 1000:.2f}ms")
+        try:
+            api("/analysis/ai", "POST", **dict(goal, goal="第二个任务"))
+            raise AssertionError("admission exceeded queue capacity")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 429 and exc.headers["Retry-After"] == "15"
+            assert json.load(exc)["code"] == 42901
+        metrics = scrape()
+        assert int(metrics["dovideo_analysis_rejections_total"]) == 1
+        # A rejected queue insertion must not consume the user's or the global AI allowance.
+        for key in ("global", "user:" + str(login["userInfo"]["id"])):
+            count = subprocess.run(
+                ["docker", "compose", "exec", "-T", "redis", "sh", "-c",
+                 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli --raw SCARD "$1"',
+                 "sh", "limit:{ai}:" + key + ":tickets"],
+                capture_output=True, text=True, check=True, timeout=10)
+            assert count.stdout.strip() == "1", "unexpected AI reservation count"
+        print("PASS: rejected submission refunded both AI quota tickets")
+        assert int(metrics["dovideo_awaiting_consumer"]) == 1
         assert api("/analysis/analysis-status", **goal)["state"] in ("QUEUED", "PROCESSING")
-        assert int(scrape()["dovideo_dispatch_errors_total"]) > 0
+        # Admission commits independently of the relay, even with the broker down.
+        for _ in range(100):
+            if int(scrape()["dovideo_dispatch_errors_total"]) > 0:
+                break
+            time.sleep(0.2)
+        else:
+            raise AssertionError("relay did not observe the broker outage")
         pending = runs()
         assert len(pending) == 1
+        active = api("/analysis/active-tasks")
+        assert len(active) == 1
+        assert active[0]["runId"] == pending[0] and active[0]["state"] == "QUEUED"
+        assert active[0]["goal"] == goal["goal"] and active[0]["mode"] == goal["mode"]
+        assert active[0]["id"] == media and active[0]["type"] == "ai"
+        assert set(active[0]) == {"id", "filename", "type", "goal", "mode", "runId", "state"}
         process.terminate()
         process.wait(timeout=65)
         assert runs() == pending
@@ -217,6 +256,7 @@ def exercise():
         time.sleep(0.1)
     else:
         raise AssertionError("completed run retained after publication")
+    assert api("/analysis/active-tasks") == []
     trace = api("/analysis/agent-trace", **goal)
     assert trace["traceId"] and trace["distributedTraceId"] == "c" * 32
     assert trace["counters"]["inputTokensReported"] >= 80

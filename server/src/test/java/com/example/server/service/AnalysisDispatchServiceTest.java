@@ -32,7 +32,7 @@ class AnalysisDispatchServiceTest {
               return null;
             })
         .when(fixture.runs)
-        .dispatch(any(AnalysisTaskMsg.class));
+        .ready(any(AnalysisTaskMsg.class));
     assertEquals(
         AnalysisDispatchService.SubmissionResult.ACCEPTED,
         fixture.service.submit(media(), "goal", null));
@@ -50,7 +50,7 @@ class AnalysisDispatchServiceTest {
         fixture.service.submit(media(), "goal", null));
     verify(fixture.checkpoints)
         .saveStage(7L, "goal", AnalysisMode.GENERAL, TaskStage.DISPATCH_FAILED);
-    verify(fixture.runs, never()).dispatch(any());
+    verify(fixture.runs, never()).ready(any());
   }
 
   @Test
@@ -62,7 +62,108 @@ class AnalysisDispatchServiceTest {
     assertEquals(
         AnalysisDispatchService.SubmissionResult.ACCEPTED,
         fixture.service.submit(media(), "goal", null));
-    verify(fixture.runs).dispatch(any(AnalysisTaskMsg.class));
+    verify(fixture.runs).ready(any(AnalysisTaskMsg.class));
+  }
+
+  @Test
+  void fullQueueDoesNotReplaceExistingStageOrPublishFailure() {
+    var f = fixture();
+    var full =
+        new com.example.server.exception.BusinessException(
+            com.example.server.common.ErrorCode.QUEUE_FULL, "full");
+    doThrow(full).when(f.runs).create(anyString(), any(), any(), isNull());
+    assertSame(
+        full,
+        assertThrows(
+            com.example.server.exception.BusinessException.class,
+            () -> f.service.submit(media(), "goal", null)));
+    verifyNoInteractions(f.events, f.checkpoints);
+    verify(f.runs, never()).ready(any());
+  }
+
+  @Test
+  void redisFeedbackFailureCannotUndoAnAcceptedRevision() {
+    var f = fixture();
+    var revision = mock(AgentFeedback.class);
+    when(revision.normalized(AnalysisMode.REVIEW)).thenReturn(revision);
+    doThrow(new IllegalStateException("redis offline")).when(f.checkpoints).saveFeedback(revision);
+    assertEquals(
+        AnalysisDispatchService.SubmissionResult.ACCEPTED,
+        f.service.submit(media(), "goal", revision, AnalysisMode.REVIEW));
+    var order = inOrder(f.runs, f.checkpoints);
+    order.verify(f.runs).create(anyString(), any(), any(), isNull());
+    order.verify(f.runs).ready(any());
+    order.verify(f.checkpoints).saveFeedback(revision);
+  }
+
+  @Test
+  void rolledBackRevisionDoesNotLeaveFeedbackOrPublishAReadyRow() {
+    var f = fixture();
+    doThrow(new IllegalStateException("rollback"))
+        .when(f.runs)
+        .create(anyString(), any(), any(), isNull());
+    var revision = mock(AgentFeedback.class);
+    assertEquals(
+        AnalysisDispatchService.SubmissionResult.FAILED,
+        f.service.submit(media(), "goal", revision));
+    verify(f.checkpoints, never()).saveFeedback(any());
+    verify(f.runs, never()).ready(any());
+  }
+
+  @Test
+  void rejectedAdmissionRefundsOnlyItsOwnUserAndGlobalTicket() {
+    for (RuntimeException rejection :
+        java.util.List.of(
+            new org.springframework.dao.DuplicateKeyException("duplicate"),
+            new com.example.server.exception.BusinessException(
+                com.example.server.common.ErrorCode.QUEUE_FULL, "full"))) {
+      var f = fixture();
+      doThrow(rejection).when(f.runs).create(anyString(), any(), any(), isNull());
+      if (rejection instanceof org.springframework.dao.DuplicateKeyException)
+        assertEquals(
+            AnalysisDispatchService.SubmissionResult.DUPLICATE,
+            f.service.submit(media(), "goal", null));
+      else
+        assertSame(
+            rejection,
+            assertThrows(
+                com.example.server.exception.BusinessException.class,
+                () -> f.service.submit(media(), "goal", null)));
+      var tickets = org.mockito.ArgumentCaptor.forClass(Object[].class);
+      var keys = org.mockito.ArgumentCaptor.forClass(java.util.List.class);
+      verify(f.redis, times(2))
+          .execute(
+              any(org.springframework.data.redis.core.script.RedisScript.class),
+              keys.capture(),
+              tickets.capture());
+      var calls = tickets.getAllValues();
+      assertEquals(3, calls.getFirst().length);
+      assertArrayEquals(new Object[] {calls.getFirst()[2]}, calls.getLast());
+      assertEquals(
+          java.util.List.of("limit:{ai}:user:1:tickets", "limit:{ai}:global:tickets"),
+          keys.getValue());
+    }
+  }
+
+  @Test
+  void failedRefundDoesNotHideTheOriginalCapacityError() {
+    var f = fixture();
+    var full =
+        new com.example.server.exception.BusinessException(
+            com.example.server.common.ErrorCode.QUEUE_FULL, "full");
+    doThrow(full).when(f.runs).create(anyString(), any(), any(), isNull());
+    doReturn(1L)
+        .doThrow(new IllegalStateException("redis offline"))
+        .when(f.redis)
+        .execute(
+            any(org.springframework.data.redis.core.script.RedisScript.class),
+            anyList(),
+            any(Object[].class));
+    assertSame(
+        full,
+        assertThrows(
+            com.example.server.exception.BusinessException.class,
+            () -> f.service.submit(media(), "goal", null)));
   }
 
   private Fixture fixture() {
@@ -81,7 +182,8 @@ class AnalysisDispatchServiceTest {
             mock(AiService.class), mock(MediaService.class), redis, runs, events, checkpoints),
         runs,
         events,
-        checkpoints);
+        checkpoints,
+        redis);
   }
 
   private MediaFile media() {
@@ -95,7 +197,8 @@ class AnalysisDispatchServiceTest {
       AnalysisDispatchService service,
       AnalysisRuns runs,
       TaskEventService events,
-      AgentCheckpointService checkpoints) {}
+      AgentCheckpointService checkpoints,
+      StringRedisTemplate redis) {}
 
   @Test
   void identicalContentInDifferentMediaRecordsGetsIndependentTasksButSameMediaCannotOverlap() {
@@ -130,6 +233,6 @@ class AnalysisDispatchServiceTest {
         dispatch.submit(first, "goal", revision));
     assertTrue(dispatch.isActive(7L, "goal"));
     assertTrue(dispatch.isActive(8L, "goal"));
-    verify(f.runs, times(2)).dispatch(any());
+    verify(f.runs, times(2)).ready(any());
   }
 }

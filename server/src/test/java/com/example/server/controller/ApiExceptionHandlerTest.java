@@ -29,6 +29,23 @@ class ApiExceptionHandlerTest {
         .andExpect(jsonPath("code").value(41500));
   }
 
+  @Test
+  void queuePressureReturnsRetryHintsWithoutCaching() {
+    var handler = new ApiExceptionHandler();
+    for (var code :
+        java.util.List.of(
+            com.example.server.common.ErrorCode.USER_QUEUE_FULL,
+            com.example.server.common.ErrorCode.QUEUE_FULL)) {
+      var response =
+          handler.business(new com.example.server.exception.BusinessException(code, "full"));
+      org.junit.jupiter.api.Assertions.assertEquals(code.httpStatus(), response.getStatusCode());
+      org.junit.jupiter.api.Assertions.assertEquals(
+          "15", response.getHeaders().getFirst("Retry-After"));
+      org.junit.jupiter.api.Assertions.assertEquals(
+          "no-store", response.getHeaders().getCacheControl());
+    }
+  }
+
   @RestController
   static class UploadController {
     @PostMapping("/upload")

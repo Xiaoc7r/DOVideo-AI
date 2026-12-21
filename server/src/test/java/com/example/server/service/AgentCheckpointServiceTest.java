@@ -30,6 +30,7 @@ class AgentCheckpointServiceTest {
     AgentState.AgentPlan plan = new AgentState.AgentPlan("重新审查", List.of("核验第一条结论"));
 
     service.stageRevision(7L, "审查视频", AnalysisMode.REVIEW, plan);
+    org.mockito.Mockito.verifyNoInteractions(redis);
 
     ArgumentCaptor<Object> revision = ArgumentCaptor.forClass(Object.class);
     verify(repository)

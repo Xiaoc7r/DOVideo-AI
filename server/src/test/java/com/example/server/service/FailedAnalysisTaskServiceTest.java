@@ -56,7 +56,7 @@ class FailedAnalysisTaskServiceTest {
               return null;
             })
         .when(fixture.runs)
-        .dispatch(any(AnalysisTaskMsg.class));
+        .ready(any(AnalysisTaskMsg.class));
     fixture.service.replay(1L);
     assertEquals(List.of(TaskStage.MANUAL_REPLAY, TaskStage.COMPLETED), stages);
   }
@@ -66,7 +66,7 @@ class FailedAnalysisTaskServiceTest {
     var f = fixture();
     doThrow(new IllegalArgumentException("媒体已删除")).when(f.runs).create(any(), any(), any(), eq(1L));
     assertThrows(IllegalArgumentException.class, () -> f.service.replay(1L));
-    verify(f.runs, never()).dispatch(any());
+    verify(f.runs, never()).ready(any());
   }
 
   @Test
