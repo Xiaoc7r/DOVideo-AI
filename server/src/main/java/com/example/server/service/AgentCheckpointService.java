@@ -108,7 +108,6 @@ public class AgentCheckpointService {
   public void saveStage(Long mediaId, String goal, AnalysisMode mode, TaskStage stage) {
     String key = goalKey(mediaId, goal, mode);
     checkpointRepository.writeStage(mediaId, goalCheckpoint(goal, mode, "stage"), key, stage);
-    rememberGoalKey(mediaId, key);
   }
 
   private String chunkField = "chunks:v3";
@@ -194,7 +193,6 @@ public class AgentCheckpointService {
         "result",
         stage,
         state);
-    rememberGoalKey(mediaId, key);
   }
 
   public void savePlan(Long mediaId, String goal, AgentState.AgentPlan plan) {
@@ -211,7 +209,6 @@ public class AgentCheckpointService {
         "plan",
         TaskStage.PLAN_COMPLETED,
         plan);
-    rememberGoalKey(mediaId, key);
   }
 
   public void saveCriticState(Long mediaId, AgentState state) {
@@ -232,7 +229,6 @@ public class AgentCheckpointService {
         "criticState",
         stage,
         state);
-    rememberGoalKey(mediaId, key);
   }
 
   public void saveExecutionState(Long mediaId, AgentState state) {
@@ -249,7 +245,6 @@ public class AgentCheckpointService {
         "criticState",
         TaskStage.EXECUTOR_COMPLETED,
         state);
-    rememberGoalKey(mediaId, key);
   }
 
   public void stageRevision(Long mediaId, String goal, AgentState.AgentPlan plan) {
@@ -266,7 +261,6 @@ public class AgentCheckpointService {
         "revision",
         TaskStage.REVISION_PENDING,
         new RevisionCheckpoint(plan, false));
-    rememberGoalKey(mediaId, key);
   }
 
   public boolean beginStagedRevision(Long mediaId, String goal) {
@@ -303,7 +297,6 @@ public class AgentCheckpointService {
           "previous",
           TaskStage.COMPLETED,
           prior);
-      rememberGoalKey(mediaId, archive);
     }
     checkpointRepository.deleteByPrefix(mediaId, goalCheckpoint(goal, mode, ""));
     redisTemplate.delete(goalKey(mediaId, goal, mode));
@@ -379,12 +372,13 @@ public class AgentCheckpointService {
         "failure",
         TaskStage.FAILED,
         java.util.Map.of("stage", failedStage.name(), "type", error.getClass().getSimpleName()));
-    rememberGoalKey(mediaId, key);
   }
 
   public void deleteMedia(Long mediaId) {
     checkpointRepository.deleteByMediaId(mediaId);
     try {
+      // Older versions cached per-goal data. Keep cleanup for those keys, but never index DB-only
+      // writes.
       Set<String> goalKeys = redisTemplate.opsForSet().members(goalIndexKey(mediaId));
       List<String> keys = new ArrayList<>();
       keys.add(checkpointKey(mediaId));
@@ -398,15 +392,6 @@ public class AgentCheckpointService {
       redisTemplate.delete(keys);
     } catch (RuntimeException e) {
       log.warn("agent_checkpoint_cache_cleanup_failed mediaId={}", mediaId, e);
-    }
-  }
-
-  private void rememberGoalKey(Long mediaId, String key) {
-    try {
-      redisTemplate.opsForSet().add(goalIndexKey(mediaId), key);
-      redisTemplate.expire(goalIndexKey(mediaId), Duration.ofDays(7));
-    } catch (RuntimeException e) {
-      log.warn("agent_checkpoint_index_write_failed mediaId={} key={}", mediaId, key, e);
     }
   }
 

@@ -120,6 +120,16 @@ public class AnalysisDispatchService {
       publishStatus(id, goal, resolved, TaskStatus.State.QUEUED, "任务已进入异步分析队列", TaskStage.QUEUED);
     }
     runs.ready(msg);
+    // The durable revision is authoritative. Sampling feedback must neither hold the
+    // admission lock nor turn a committed job into a client-visible submission failure.
+    if (revision != null) {
+      try {
+        checkpoints.saveFeedback(revision.normalized(resolved));
+      } catch (RuntimeException unavailable) {
+        OperationCounter.REVISION_FEEDBACK_ERRORS.increment();
+        log.warn("revision_feedback_unavailable mediaId={} run={}", id, msg.getRunId());
+      }
+    }
     return new Submission(SubmissionResult.ACCEPTED, msg.getRunId());
   }
 

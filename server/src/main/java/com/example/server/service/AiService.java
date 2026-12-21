@@ -393,7 +393,6 @@ public class AiService {
   public void stageRevision(AgentFeedback feedback, AnalysisMode mode) {
     AnalysisMode resolvedMode = mode == null ? AnalysisMode.GENERAL : mode;
     AgentFeedback normalized = feedback.normalized(resolvedMode);
-    checkpointService.saveFeedback(normalized);
 
     String goal =
         normalized.correctedGoal() == null || normalized.correctedGoal().isBlank()

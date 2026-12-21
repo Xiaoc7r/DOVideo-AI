@@ -81,6 +81,35 @@ class AnalysisDispatchServiceTest {
     verify(f.runs, never()).ready(any());
   }
 
+  @Test
+  void redisFeedbackFailureCannotUndoAnAcceptedRevision() {
+    var f = fixture();
+    var revision = mock(AgentFeedback.class);
+    when(revision.normalized(AnalysisMode.REVIEW)).thenReturn(revision);
+    doThrow(new IllegalStateException("redis offline")).when(f.checkpoints).saveFeedback(revision);
+    assertEquals(
+        AnalysisDispatchService.SubmissionResult.ACCEPTED,
+        f.service.submit(media(), "goal", revision, AnalysisMode.REVIEW));
+    var order = inOrder(f.runs, f.checkpoints);
+    order.verify(f.runs).create(anyString(), any(), any(), isNull());
+    order.verify(f.runs).ready(any());
+    order.verify(f.checkpoints).saveFeedback(revision);
+  }
+
+  @Test
+  void rolledBackRevisionDoesNotLeaveFeedbackOrPublishAReadyRow() {
+    var f = fixture();
+    doThrow(new IllegalStateException("rollback"))
+        .when(f.runs)
+        .create(anyString(), any(), any(), isNull());
+    var revision = mock(AgentFeedback.class);
+    assertEquals(
+        AnalysisDispatchService.SubmissionResult.FAILED,
+        f.service.submit(media(), "goal", revision));
+    verify(f.checkpoints, never()).saveFeedback(any());
+    verify(f.runs, never()).ready(any());
+  }
+
   private Fixture fixture() {
     StringRedisTemplate redis = mock(StringRedisTemplate.class);
     doReturn(1L)
