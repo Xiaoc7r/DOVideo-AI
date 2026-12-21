@@ -52,10 +52,22 @@ final class AdmissionScenarios {
             .errorCode());
     assertEquals(4, db.queryForObject("SELECT COUNT(*) FROM analysis_runs", Integer.class));
     assertNull(runs.latest("burst-full"));
+    var snapshot = new ActiveTasks(db);
     var run = runs.currentId("burst-other");
+    var queued = snapshot.forUser(103L).getFirst();
+    assertEquals("QUEUED", queued.state());
+    assertEquals("burst-other", queued.goal());
+    assertEquals(run, queued.runId());
+    assertEquals("GENERAL", queued.mode());
+    assertEquals("ai", queued.type());
+    assertTrue(snapshot.forUser(104L).isEmpty());
     assertEquals(1, tx.execute(status -> runs.begin("burst-other", run)).intValue());
     assertThrows(BusinessException.class, () -> submit(tx, runs, 104L, "burst-still-full"));
+    assertEquals("PROCESSING", snapshot.forUser(103L).getFirst().state());
+    runs.release(run, 1);
+    assertEquals("RETRYING", snapshot.forUser(103L).getFirst().state());
     runs.finish(run);
+    assertTrue(snapshot.forUser(103L).isEmpty());
     submit(tx, runs, 104L, "burst-recovered");
 
     // A saturated analysis queue has no effect on independent lanes.
@@ -73,6 +85,13 @@ final class AdmissionScenarios {
                 BusinessException.class, () -> tx.execute(s -> gate.enqueueTranscription(104L)))
             .errorCode());
 
+    var mine = snapshot.forUser(101L);
+    assertEquals(4, mine.size());
+    assertEquals(
+        1,
+        mine.stream().filter(item -> item.type().equals("text") && item.runId() == null).count());
+    assertTrue(mine.stream().allMatch(item -> item.id() == 101 || item.id() == 102));
+    assertEquals(1, snapshot.forUser(104L).size());
     var imports =
         new LinkImports(
             gate,

@@ -171,7 +171,13 @@ def exercise():
     wait_ready()
     account = {"username": "integration", "nickname": "Test", "password": secrets.token_hex(12)}
     api("/user/register", "POST", account)
+    try:
+        api("/analysis/active-tasks")
+        raise AssertionError("task list must require authentication")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 401
     token = api("/user/login", "POST", account)["token"]
+    assert api("/analysis/active-tasks") == []
     video = Path("sample.mp4").read_bytes()
     digest = hashlib.sha256(hashlib.sha256(video).digest()).hexdigest()
     session = api("/media/init-upload", "POST", filename="sample.mp4", totalChunks=1,
@@ -211,6 +217,12 @@ def exercise():
             raise AssertionError("relay did not observe the broker outage")
         pending = runs()
         assert len(pending) == 1
+        active = api("/analysis/active-tasks")
+        assert len(active) == 1
+        assert active[0]["runId"] == pending[0] and active[0]["state"] == "QUEUED"
+        assert active[0]["goal"] == goal["goal"] and active[0]["mode"] == goal["mode"]
+        assert active[0]["id"] == media and active[0]["type"] == "ai"
+        assert set(active[0]) == {"id", "filename", "type", "goal", "mode", "runId", "state"}
         process.terminate()
         process.wait(timeout=65)
         assert runs() == pending
@@ -234,6 +246,7 @@ def exercise():
         time.sleep(0.1)
     else:
         raise AssertionError("completed run retained after publication")
+    assert api("/analysis/active-tasks") == []
     trace = api("/analysis/agent-trace", **goal)
     assert trace["traceId"] and trace["distributedTraceId"] == "c" * 32
     assert trace["counters"]["inputTokensReported"] >= 80
