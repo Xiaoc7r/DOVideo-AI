@@ -105,3 +105,30 @@ tests:
         exp_alerts:
           - exp_labels: { instance: worker, severity: warning }
             exp_annotations: { summary: "模型频繁返回空内容，请检查模型配置与输出限制" }
+  - interval: 1m
+    input_series:
+      - series: 'dovideo_analysis_rejections_total{instance="worker"}'
+        values: '0+2x10'
+      - series: 'dovideo_oldest_wait_seconds{instance="worker"}'
+        values: '301+1x10'
+      - series: 'dovideo_dispatch_invalid_total{instance="worker"}'
+        values: '0+1x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: DOVideoConsumerLag
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: DOVideoConsumerLag
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: worker }
+            exp_annotations: { summary: "分析任务长时间等待首次消费，请检查投递与消费者" }
+      - eval_time: 5m
+        alertname: DOVideoQueuePressure
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: worker }
+            exp_annotations: { summary: "任务队列频繁拒绝提交，请核对积压和用户配额" }
+      - eval_time: 5m
+        alertname: DOVideoInvalidOutbox
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: worker }
+            exp_annotations: { summary: "待投递消息无效，请核对运行记录及消息格式" }

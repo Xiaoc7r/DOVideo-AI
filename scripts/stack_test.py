@@ -189,7 +189,18 @@ def exercise():
     goal = {"id": media, "goal": "会议决定", "mode": "GENERAL"}
     docker("stop", "-t", "5", "rmqbroker")
     try:
+        start = time.perf_counter()
         api("/analysis/ai", "POST", **goal)
+        print(f"BENCH broker-down admission={(time.perf_counter() - start) * 1000:.2f}ms")
+        try:
+            api("/analysis/ai", "POST", **dict(goal, goal="第二个任务"))
+            raise AssertionError("admission exceeded queue capacity")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 429 and exc.headers["Retry-After"] == "15"
+            assert json.load(exc)["code"] == 42901
+        metrics = scrape()
+        assert int(metrics["dovideo_analysis_rejections_total"]) == 1
+        assert int(metrics["dovideo_awaiting_consumer"]) == 1
         assert api("/analysis/analysis-status", **goal)["state"] in ("QUEUED", "PROCESSING")
         # Admission commits independently of the relay, even with the broker down.
         for _ in range(100):

@@ -12,12 +12,22 @@ public class ThreadPoolConfig {
 
   @Bean("importExecutor")
   public ThreadPoolTaskExecutor importExecutor() {
-    return executor("url-import-", 1, 2, 8);
+    // Both durable queues already live in MySQL. Never park stale copies in a second queue.
+    return executor("url-import-", 2, 2, 0);
+  }
+
+  @Bean("transcriptionExecutor")
+  public ThreadPoolTaskExecutor transcriptionExecutor(
+      @org.springframework.beans.factory.annotation.Value("${workload.transcription.workers:2}")
+          int workers) {
+    if (workers < 1 || workers > 32)
+      throw new IllegalArgumentException("transcription workers must be 1..32");
+    return executor("transcription-", workers, workers, 0);
   }
 
   @Bean("aiTaskExecutor")
   public ThreadPoolTaskExecutor aiTaskExecutor() {
-    return executor("AI-Thread-", 4, 8, 100);
+    return executor("AI-Thread-", 4, 8, 8);
   }
 
   @Bean("asrExecutor")

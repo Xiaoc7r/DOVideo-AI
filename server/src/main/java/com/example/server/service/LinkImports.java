@@ -21,6 +21,7 @@ public class LinkImports {
   private record Job(long user, String source, int attempts) {}
 
   private final JdbcTemplate db;
+  private final QueueAdmission admission;
   private final TransactionTemplate tx;
   private final MediaIngestService ingest;
   private final MediaService media;
@@ -31,12 +32,14 @@ public class LinkImports {
   private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(LinkImports.class);
 
   public LinkImports(
+      QueueAdmission admission,
       JdbcTemplate db,
       TransactionTemplate tx,
       MediaIngestService ingest,
       MediaService media,
       MinioUtils objects,
       @Qualifier("importExecutor") TaskExecutor pool) {
+    this.admission = admission;
     this.db = db;
     this.tx = tx;
     this.ingest = ingest;
@@ -55,15 +58,8 @@ public class LinkImports {
               // Serialize submissions per user and bound the persistent backlog too.
               if (db.queryForList("SELECT id FROM users WHERE id=? FOR UPDATE", Long.class, user)
                   .isEmpty()) throw new NoSuchElementException("用户不存在");
-              var queued =
-                  db.queryForList(
-                      "SELECT id,fingerprint FROM link_imports WHERE user_id=? AND state='QUEUED' FOR UPDATE",
-                      user);
-              for (var row : queued)
-                if (fingerprint.equals(row.get("fingerprint"))) return row.get("id").toString();
-              if (queued.size() >= 10)
-                throw new com.example.server.exception.BusinessException(
-                    com.example.server.common.ErrorCode.SERVICE_UNAVAILABLE, "导入队列已满");
+              var existing = admission.existingImportOrAdmit(user, fingerprint);
+              if (existing != null) return existing;
               String key = UUID.randomUUID().toString();
               db.update(
                   "INSERT INTO link_imports(id,user_id,source,fingerprint,expires) VALUES(?,?,?,?,NOW(3)+INTERVAL 2 HOUR)",
@@ -124,6 +120,7 @@ public class LinkImports {
       return true;
     } catch (TaskRejectedException full) {
       submitted.remove(id);
+      OperationCounter.IMPORT_DEFERRALS.increment();
       return false;
     }
   }

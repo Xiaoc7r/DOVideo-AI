@@ -94,7 +94,7 @@ class InfrastructureSmokeTest {
             Integer.class),
         "requires an empty disposable dovideo_ci");
     var fly = Flyway.configure().dataSource(ds).callbacks(new LegacySchemaPreflight()).load();
-    assertTrue(fly.migrate().migrationsExecuted >= 10);
+    assertTrue(fly.migrate().migrationsExecuted >= 11);
     assertEquals(
         java.util.List.of("user_id", "id"),
         db.queryForList(
@@ -108,7 +108,8 @@ class InfrastructureSmokeTest {
     db.update(
         "INSERT INTO media_files(id,user_id,filename,status,file_path) VALUES(7,1,'test.mp4','COMPLETED','fixture')");
     var mq = mock(RocketMQTemplate.class);
-    var runs = new AnalysisRuns(db, new ObjectMapper());
+    var runs =
+        new AnalysisRuns(db, new ObjectMapper(), new QueueAdmission(db, 128, 16, 64, 4, 64, 10));
     var relay = new AnalysisRelay(db, new ObjectMapper(), mq, "analysis", 8);
     var msg = new AnalysisTaskMsg(7L, AnalysisTaskMsg.START_ANALYSIS, "hash", "中文摘要");
     var tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
@@ -148,7 +149,7 @@ class InfrastructureSmokeTest {
     assertEquals(1, runs.begin("test", msg.getRunId()));
     runs.finish(msg.getRunId());
     String old = msg.getRunId();
-    runs.create("test", msg, () -> {}, null);
+    tx.executeWithoutResult(s -> runs.create("test", msg, () -> {}, null));
     assertEquals(0, runs.begin("test", old));
     runs.finish(old);
     assertTrue(runs.active("test"));
@@ -180,6 +181,7 @@ class InfrastructureSmokeTest {
     assertFalse(runs.active("test"));
     assertFalse(failures.recordAndFinish(msg, 1, fault, false, () -> fail("duplicate")));
     RelayScenarios.exercise(db, tx, runs);
+    AdmissionScenarios.exercise(db, tx);
     new AnalysisLifecycleScenarios().exercise(ds);
     db.execute(
         "ALTER TABLE media_files DROP INDEX idx_media_content_hash,DROP COLUMN content_hash");

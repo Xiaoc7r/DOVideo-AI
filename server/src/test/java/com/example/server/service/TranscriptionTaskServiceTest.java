@@ -26,6 +26,7 @@ class TranscriptionTaskServiceTest {
     media.setTranscriptText("saved transcript");
     TranscriptionTaskService service =
         new TranscriptionTaskService(
+            mock(QueueAdmission.class),
             mock(org.springframework.jdbc.core.JdbcTemplate.class),
             mock(org.redisson.api.RedissonClient.class),
             mock(org.springframework.core.task.TaskExecutor.class),
@@ -52,6 +53,7 @@ class TranscriptionTaskServiceTest {
     media.setTranscriptText("previous transcript");
     TranscriptionTaskService service =
         new TranscriptionTaskService(
+            mock(QueueAdmission.class),
             mock(org.springframework.jdbc.core.JdbcTemplate.class),
             mock(org.redisson.api.RedissonClient.class),
             mock(org.springframework.core.task.TaskExecutor.class),
@@ -89,6 +91,7 @@ class TranscriptionTaskServiceTest {
     when(mapper.updateById(any(MediaFile.class))).thenReturn(1);
 
     new TranscriptionTaskService(
+            mock(QueueAdmission.class),
             mock(org.springframework.jdbc.core.JdbcTemplate.class),
             mock(org.redisson.api.RedissonClient.class),
             mock(org.springframework.core.task.TaskExecutor.class),
@@ -119,6 +122,7 @@ class TranscriptionTaskServiceTest {
     TaskEventService events = mock(TaskEventService.class);
     TranscriptionTaskService service =
         new TranscriptionTaskService(
+            mock(QueueAdmission.class),
             mock(org.springframework.jdbc.core.JdbcTemplate.class),
             mock(org.redisson.api.RedissonClient.class),
             mock(org.springframework.core.task.TaskExecutor.class),

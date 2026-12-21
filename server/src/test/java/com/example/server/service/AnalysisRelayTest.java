@@ -33,7 +33,7 @@ class AnalysisRelayTest {
   @Test
   void watchdogSurvivesFailedWakeup() {
     var db = mock(org.springframework.jdbc.core.JdbcTemplate.class);
-    var runs = new AnalysisRuns(db, null);
+    var runs = new AnalysisRuns(db, null, null);
     var msg = new com.example.server.dto.AnalysisTaskMsg();
     msg.setRunId("retained");
     doThrow(new IllegalStateException("db offline")).when(db).update(anyString(), eq("retained"));

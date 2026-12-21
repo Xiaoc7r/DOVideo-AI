@@ -65,6 +65,22 @@ class AnalysisDispatchServiceTest {
     verify(fixture.runs).ready(any(AnalysisTaskMsg.class));
   }
 
+  @Test
+  void fullQueueDoesNotReplaceExistingStageOrPublishFailure() {
+    var f = fixture();
+    var full =
+        new com.example.server.exception.BusinessException(
+            com.example.server.common.ErrorCode.QUEUE_FULL, "full");
+    doThrow(full).when(f.runs).create(anyString(), any(), any(), isNull());
+    assertSame(
+        full,
+        assertThrows(
+            com.example.server.exception.BusinessException.class,
+            () -> f.service.submit(media(), "goal", null)));
+    verifyNoInteractions(f.events, f.checkpoints);
+    verify(f.runs, never()).ready(any());
+  }
+
   private Fixture fixture() {
     StringRedisTemplate redis = mock(StringRedisTemplate.class);
     doReturn(1L)

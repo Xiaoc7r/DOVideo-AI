@@ -19,6 +19,7 @@ export DB_URL="${DB_URL/localhost/127.0.0.1}"
 export REDIS_HOST=127.0.0.1 MINIO_ENDPOINT=http://127.0.0.1:9000 QDRANT_URL=http://127.0.0.1:6333
 export SILICONFLOW_BASE_URL=http://127.0.0.1:18997/v1 ASR_URL=http://127.0.0.1:18997/transcribe
 trap 'cd "$sandbox"; docker compose down --volumes --remove-orphans' EXIT
+export QUEUE_ANALYSIS_TOTAL=1 QUEUE_ANALYSIS_USER=1
 export METRICS_ENABLED=true METRICS_TOKEN="$(openssl rand -hex 24)"
 bash scripts/dev-up.sh
 # Exercise the real migrations in a separate empty schema inside this disposable Compose project.

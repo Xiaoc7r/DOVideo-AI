@@ -100,6 +100,9 @@ public class AnalysisDispatchService {
             checkpoints.saveStage(id, goal, resolved, TaskStage.QUEUED);
           },
           null);
+    } catch (BusinessException rejected) {
+      // Capacity rejections never replace the last successful checkpoint or emit a failed run.
+      throw rejected;
     } catch (org.springframework.dao.DuplicateKeyException duplicate) {
       return new Submission(SubmissionResult.DUPLICATE, null);
     } catch (RuntimeException e) {

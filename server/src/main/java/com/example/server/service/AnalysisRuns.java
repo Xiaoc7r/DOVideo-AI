@@ -13,20 +13,20 @@ import org.springframework.transaction.annotation.Transactional;
 public class AnalysisRuns {
   private final JdbcTemplate db;
   private final ObjectMapper json;
+  private final QueueAdmission admission;
 
   @Value("${analysis.total-timeout-ms:4500000}")
   private long totalTimeoutMs = 4500000;
 
-  public AnalysisRuns(JdbcTemplate db, ObjectMapper json) {
+  public AnalysisRuns(JdbcTemplate db, ObjectMapper json, QueueAdmission admission) {
+    this.admission = admission;
     this.db = db;
     this.json = json;
   }
 
   @Transactional
   public void create(String key, AnalysisTaskMsg msg, Runnable stage, Long replayId) {
-    if (db.queryForList(
-            "SELECT id FROM media_files WHERE id=? FOR SHARE", Long.class, msg.getMediaId())
-        .isEmpty()) throw new IllegalArgumentException("媒体已删除");
+    admission.analysis(msg.getMediaId());
     msg.setTraceparent(com.example.server.config.TraceScope.current());
     msg.setDeadlineEpochMs(System.currentTimeMillis() + totalTimeoutMs);
     msg.setRunId(java.util.UUID.randomUUID().toString());

@@ -16,6 +16,7 @@ public class TranscriptionTaskService {
   private static final Logger log = LoggerFactory.getLogger(TranscriptionTaskService.class);
   private static final Duration ACTIVE_TTL = Duration.ofHours(2);
 
+  private final QueueAdmission admission;
   private final MediaFileMapper mediaFileMapper;
   private final VideoTranscriptionService videoTranscriptionService;
   private final MediaService mediaService;
@@ -27,15 +28,17 @@ public class TranscriptionTaskService {
   private final org.springframework.core.task.TaskExecutor worker;
 
   public TranscriptionTaskService(
+      QueueAdmission admission,
       org.springframework.jdbc.core.JdbcTemplate db,
       org.redisson.api.RedissonClient locks,
-      @org.springframework.beans.factory.annotation.Qualifier("aiTaskExecutor")
+      @org.springframework.beans.factory.annotation.Qualifier("transcriptionExecutor")
           org.springframework.core.task.TaskExecutor worker,
       MediaFileMapper mediaFileMapper,
       VideoTranscriptionService videoTranscriptionService,
       MediaService mediaService,
       StringRedisTemplate redisTemplate,
       TaskEventService taskEventService) {
+    this.admission = admission;
     this.db = db;
     this.locks = locks;
     this.worker = worker;
@@ -47,17 +50,14 @@ public class TranscriptionTaskService {
   }
 
   public boolean queue(Long mediaId) {
-    try {
-      if (db.update(
-              "INSERT INTO transcription_jobs(media_id) SELECT id FROM media_files WHERE id=? FOR SHARE",
-              mediaId)
-          != 1) throw new java.util.NoSuchElementException("媒体已删除");
-    } catch (org.springframework.dao.DuplicateKeyException duplicate) {
-      return false;
-    }
+    if (!admission.enqueueTranscription(mediaId)) return false;
     setState(mediaId, TaskStatus.State.QUEUED, ACTIVE_TTL);
-    taskEventService.publishTranscription(
-        mediaId, TaskStatus.of(TaskStatus.State.QUEUED, "文字提取任务已排队"), TaskStage.QUEUED);
+    try {
+      taskEventService.publishTranscription(
+          mediaId, TaskStatus.of(TaskStatus.State.QUEUED, "文字提取任务已排队"), TaskStage.QUEUED);
+    } catch (RuntimeException unavailable) {
+      log.warn("transcription_queued_event_failed mediaId={}", mediaId, unavailable);
+    }
     return true;
   }
 
@@ -86,6 +86,7 @@ public class TranscriptionTaskService {
             });
       } catch (org.springframework.core.task.TaskRejectedException busy) {
         submitted.remove(id);
+        OperationCounter.TRANSCRIPTION_DEFERRALS.increment();
         break;
       }
     }
