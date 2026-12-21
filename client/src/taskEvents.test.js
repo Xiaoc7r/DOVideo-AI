@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { isTerminalStatus } from './taskEventsPolicy.js'
+import { isTerminalStatus } from '../../extension/lib/sseRetry.js'
 import { createTaskStreams } from './taskEvents.js'
 
 const flush = () => new Promise((resolve) => setImmediate(resolve))

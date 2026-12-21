@@ -1,6 +1,6 @@
 import { apiRequest, captureAuthSession } from './api.js'
 import { consumeTaskStream } from '../../extension/lib/sseParser.js'
-import { isTerminalStatus } from './taskEventsPolicy.js'
+import { isTerminalStatus, reconnectDelay, waitForRetry } from '../../extension/lib/sseRetry.js'
 
 /**
  * 后台任务的 SSE 连接池。
@@ -88,6 +88,7 @@ export function createTaskStreams({
 
     const run = async () => {
       while (isActive()) {
+        let retryAfter
         try {
           const response = await apiRequest(path, {
             headers: { Accept: 'text/event-stream' },
@@ -104,6 +105,7 @@ export function createTaskStreams({
               (await response.text()) || `事件流连接失败（HTTP ${response.status}）`,
             )
             error.status = response.status
+            retryAfter = response.headers.get('Retry-After')
             if (!isActive()) break
             // 目标不存在、无权访问、参数非法这类错误不会自愈，继续重连只是空转，
             // 还会让界面永远停在“重连中”。直接释放连接并告知调用方这是终态。
@@ -156,7 +158,7 @@ export function createTaskStreams({
           onError?.(error, reconnectAttempt + 1)
         }
         if (!isActive()) break
-        const delay = Math.min(15_000, 1_000 * 2 ** reconnectAttempt++)
+        const delay = reconnectDelay(reconnectAttempt++, retryAfter)
         await waitForRetry(delay, controller.signal)
       }
       release()
@@ -181,18 +183,4 @@ export function createTaskStreams({
     stopMedia,
     stopAll,
   }
-}
-
-function waitForRetry(delay, signal) {
-  if (signal.aborted) return Promise.resolve()
-  return new Promise((resolve) => {
-    const timer = setTimeout(finish, delay)
-    signal.addEventListener('abort', finish, { once: true })
-
-    function finish() {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', finish)
-      resolve()
-    }
-  })
 }

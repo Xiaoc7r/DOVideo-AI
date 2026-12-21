@@ -1,6 +1,7 @@
 import { importVideo } from './lib/linkImport.js'
 import { API_BASE, WEB_HOME } from './lib/config.js'
 import { normalizeHttpUrl, isSameVideo, parseVideoUrl, withTimestamp } from './lib/urlParser.js'
+import { isTerminalStatus, reconnectDelay, waitForRetry } from './lib/sseRetry.js'
 import { consumeTaskStream } from './lib/sseParser.js'
 import { renderResult } from './lib/markdownView.js'
 import { ANALYSIS_STAGES, analysisStageLabelOf, analysisStageOf } from './lib/stageProgress.js'
@@ -143,11 +144,6 @@ async function requestJson(path, options) {
   return response.json()
 }
 
-// 4xx 中除请求超时与限流外都不会自行恢复，继续重连只是空转（同 client 端策略）。
-function isTerminalStatus(status) {
-  return status >= 400 && status < 500 && status !== 408 && status !== 429
-}
-
 function showNotice(text, isError = false) {
   clearTimeout(noticeTimer)
   els.notice.textContent = text
@@ -281,20 +277,6 @@ function handleTaskEvent(event) {
   }
 }
 
-function sleep(delay, signal) {
-  if (signal.aborted) return Promise.resolve()
-  return new Promise((resolve) => {
-    const timer = setTimeout(finish, delay)
-    signal.addEventListener('abort', finish, { once: true })
-
-    function finish() {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', finish)
-      resolve()
-    }
-  })
-}
-
 function startStream(mediaId, goal, mode, runId) {
   stopStream()
   const controller = new AbortController()
@@ -307,6 +289,7 @@ function startStream(mediaId, goal, mode, runId) {
   if (runId) params.set('runId', runId)
   const run = async () => {
     while (isActive() && attempt < MAX_RECONNECT) {
+      let retryAfter
       try {
         const response = await apiRequest(`/analysis/analysis-events?${params}`, {
           headers: { Accept: 'text/event-stream' },
@@ -321,6 +304,7 @@ function startStream(mediaId, goal, mode, runId) {
             (await response.text()) || `事件流连接失败（HTTP ${response.status}）`,
           )
           if (!isActive()) return
+          retryAfter = response.headers.get('Retry-After')
           if (isTerminalStatus(response.status)) {
             finishRunning({ failed: true, text: error.message })
             return
@@ -353,9 +337,9 @@ function startStream(mediaId, goal, mode, runId) {
         if (!isActive() || error?.name === 'AbortError') return
       }
       if (!isActive() || ++attempt >= MAX_RECONNECT) break
-      const delay = Math.min(15000, 1000 * 2 ** (attempt - 1))
+      const delay = reconnectDelay(attempt - 1, retryAfter)
       els.statusMessage.textContent = `连接中断，${Math.round(delay / 1000)} 秒后重连（第 ${attempt} 次）…`
-      await sleep(delay, controller.signal)
+      await waitForRetry(delay, controller.signal)
     }
     if (isActive()) {
       els.statusMessage.textContent = '连接已中断，后台任务可能仍在执行'
